@@ -234,6 +234,24 @@ def connect_pppoe_subscription(subscription, payment=None, voucher=None):
         )
     return None
 
+def package_delivery_problem(package, mac_address=''):
+    """
+    Why a customer who pays for this package right now could NOT be connected, or ''.
+    Checked BEFORE any M-Pesa prompt so nobody is charged for access we cannot deliver.
+    """
+    from .models import MikroTikProfile
+
+    profile = getattr(package, 'mikrotik_profile', None)
+    if profile is None:
+        return 'not_mapped'
+    router = profile.router
+    if not router.is_active or router.tenant_id != package.tenant_id:
+        return 'not_mapped'
+    if profile.service_type == MikroTikProfile.ServiceType.HOTSPOT and not mac_address:
+        return 'no_device'
+    return ''
+
+
 def connect_payment_device(request, payment):
     """
     THE ownership boundary is the Payment, not the Subscription or the

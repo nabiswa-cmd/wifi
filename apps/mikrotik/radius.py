@@ -187,6 +187,23 @@ def authorize_radius_user(router, attributes):
         subscription__status=Subscription.Status.ACTIVE,
         subscription__expiry_time__gt=timezone.now(),
     ).select_related('subscription').first()
+    if not account and service_type == MikroTikRadiusAccount.ServiceType.HOTSPOT:
+        # A customer can be entitled (paid, unexpired, device MAC recorded) without a RADIUS
+        # account row yet: the account is normally written at payment time, and that step can
+        # be missed (router password set later, a transient error, a router re-registered).
+        # Build it now from the paid subscription rather than rejecting a paying customer.
+        # sync_hotspot_account only creates an account when a paid subscription for exactly
+        # this MAC on this router exists, so this cannot admit anyone who has not paid.
+        if sync_hotspot_account(router, username) is not None:
+            account = MikroTikRadiusAccount._base_manager.filter(
+                router=router,
+                service_type=service_type,
+                username=username,
+                is_enabled=True,
+                expires_at__gt=timezone.now(),
+                subscription__status=Subscription.Status.ACTIVE,
+                subscription__expiry_time__gt=timezone.now(),
+            ).select_related('subscription').first()
     if not account:
         return None
 

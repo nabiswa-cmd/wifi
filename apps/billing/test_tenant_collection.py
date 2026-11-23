@@ -7,6 +7,7 @@ from django.urls import reverse
 
 from apps.billing.models import Payment, PaymentCallbackAudit
 from apps.customers.models import Customer
+from apps.mikrotik.models import MikroTikProfile, MikroTikRouter
 from apps.packages.models import InternetPackage
 from apps.tenants.context import tenant_context
 from apps.tenants.models import Tenant
@@ -27,10 +28,20 @@ class TenantCollectionCallbackTests(TestCase):
             primary_domain='collection-isp.logicisp.test',
         )
         with tenant_context(self.tenant):
+            # A package can only be sold when it is mapped to one of this business's
+            # active routers; otherwise a customer could pay and never get connected.
+            router = MikroTikRouter.objects.create(
+                name='Collection router', host='', username='', password='',
+            )
+            profile = MikroTikProfile.objects.create(
+                router=router, service_type=MikroTikProfile.ServiceType.HOTSPOT,
+                profile_name='Daily access', rate_limit='2M/5M',
+            )
             self.package = InternetPackage.objects.create(
                 name='Daily access',
                 price=100,
                 duration=1,
+                mikrotik_profile=profile,
             )
 
     @patch(
@@ -165,7 +176,7 @@ class TenantCollectionCallbackTests(TestCase):
             )
         self.client.post(
             reverse('billing:initiate_purchase', args=[self.package.pk]),
-            {'phone_number': '0712345678'},
+            {'phone_number': '0712345678', 'mac': 'AA:BB:CC:DD:EE:FF'},
             HTTP_HOST=self.tenant.primary_domain,
             secure=True,
         )

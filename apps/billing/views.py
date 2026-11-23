@@ -94,6 +94,24 @@ def initiate_purchase(request, package_id):
     raw_mac = request.POST.get('mac', '').strip().upper().replace('-', ':')
     mac_address = raw_mac if re.fullmatch(r'([0-9A-F]{2}:){5}[0-9A-F]{2}', raw_mac) else ''
 
+    # Never take money for access that cannot be delivered.
+    from apps.mikrotik.services import package_delivery_problem
+    problem = package_delivery_problem(package, mac_address)
+    if problem:
+        error = (
+            'This package cannot be connected to the Wi-Fi yet. You have not been charged. '
+            'Please contact the business.'
+            if problem == 'not_mapped' else
+            "We couldn't detect your device. Please connect to the Wi-Fi network and open this "
+            'page from the hotspot login screen. You have not been charged.'
+        )
+        if ajax:
+            return JsonResponse({'error': error}, status=409)
+        return render(request, 'customers/landing.html', {
+            'packages': InternetPackage.objects.filter(is_active=True).order_by('display_order'),
+            'error': error,
+        })
+
     customer, _ = Customer.objects.get_or_create(
         phone_number=phone_number,
         defaults={'full_name': full_name},
