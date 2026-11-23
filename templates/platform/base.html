@@ -49,6 +49,11 @@
     </nav>
   {% endif %}
   <main>
+    {% if messages %}
+      {% for message in messages %}
+        <p class="panel">{{ message }}</p>
+      {% endfor %}
+    {% endif %}
     {% if request.platform_access_grant %}
       <section aria-label="Read-only support access">
         <strong>Read-only support access:</strong>

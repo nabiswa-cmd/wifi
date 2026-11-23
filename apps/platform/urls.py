@@ -15,6 +15,7 @@ urlpatterns = [
     path('access/stop/', views.stop_access, name='stop_access'),
     path('tenants/', views.dashboard, name='dashboard'),
     path('tenants/<int:tenant_id>/', views.tenant_detail, name='tenant_detail'),
+    path('tenants/<int:tenant_id>/delete/', views.delete_tenant, name='delete_tenant'),
     path('tenants/<int:tenant_id>/access/start/', views.start_access, name='start_access'),
     path('features/', views.feature_flags, name='feature_flags'),
     path('features/<int:flag_id>/default/', views.update_feature_flag, name='update_feature_flag'),

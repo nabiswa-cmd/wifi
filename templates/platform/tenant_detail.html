@@ -32,4 +32,15 @@
       </form>
     </section>
   {% endif %}
+  {% if can_delete and delete_form %}
+    <section>
+      <h2>Danger zone: permanently delete tenant</h2>
+      <p>This permanently removes the tenant's business data, memberships, and support grants. User accounts and platform audit history are retained. This cannot be undone.</p>
+      <form method="post" action="{% url 'platform:delete_tenant' tenant.pk %}">
+        {% csrf_token %}
+        {{ delete_form.as_p }}
+        <button class="danger" type="submit">Delete tenant permanently</button>
+      </form>
+    </section>
+  {% endif %}
 {% endblock %}

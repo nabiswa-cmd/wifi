@@ -2,6 +2,7 @@ import hashlib
 from functools import wraps
 
 from django.contrib.auth import authenticate, login, logout
+from django.contrib import messages
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
 from django.db.models import Q
@@ -14,7 +15,7 @@ from apps.accounts.models import User
 from apps.core.rate_limits import is_rate_limited
 from apps.tenants.models import Tenant
 
-from .forms import TenantAccessStartForm
+from .forms import TenantAccessStartForm, TenantDeleteForm
 from .models import (
     FeatureFlag,
     PlatformAccessGrant,
@@ -26,8 +27,10 @@ from .services import (
     end_tenant_access,
     get_tenant_support_snapshot,
     log_platform_event,
+    permanently_delete_tenant,
     set_feature_override,
     start_tenant_access,
+    TenantDeletionError,
 )
 from .totp import new_totp_secret, provisioning_uri, verify_totp
 
@@ -290,11 +293,17 @@ def tenant_detail(request, tenant_id):
     else:
         snapshot = None
         form = TenantAccessStartForm()
+    can_delete = (
+        request.platform_staff.role == PlatformStaff.Role.OWNER
+        and grant is None
+    )
     return render(request, 'platform/tenant_detail.html', {
         'tenant': tenant,
         'grant': grant,
         'snapshot': snapshot,
         'form': form,
+        'can_delete': can_delete,
+        'delete_form': TenantDeleteForm(tenant=tenant) if can_delete else None,
     })
 
 
@@ -309,10 +318,55 @@ def start_access(request, tenant_id):
             'form': form,
             'grant': None,
             'snapshot': None,
+            'can_delete': request.platform_staff.role == PlatformStaff.Role.OWNER,
+            'delete_form': (
+                TenantDeleteForm(tenant=tenant)
+                if request.platform_staff.role == PlatformStaff.Role.OWNER else None
+            ),
         }, status=400)
     grant = start_tenant_access(request, tenant, form.cleaned_data['reason'])
     request.session['platform_access_grant_id'] = grant.pk
     return redirect('platform:tenant_detail', tenant_id=tenant.pk)
+
+
+@require_POST
+@platform_required('tenants.manage')
+def delete_tenant(request, tenant_id):
+    if request.platform_staff.role != PlatformStaff.Role.OWNER:
+        raise PermissionDenied
+    if getattr(request, 'platform_access_grant', None) is not None:
+        raise PermissionDenied
+
+    tenant = get_object_or_404(Tenant, pk=tenant_id)
+    delete_form = TenantDeleteForm(request.POST, tenant=tenant)
+    if not delete_form.is_valid():
+        return render(request, 'platform/tenant_detail.html', {
+            'tenant': tenant,
+            'grant': None,
+            'snapshot': None,
+            'form': TenantAccessStartForm(),
+            'can_delete': True,
+            'delete_form': delete_form,
+        }, status=400)
+    try:
+        permanently_delete_tenant(
+            request,
+            tenant,
+            delete_form.cleaned_data['confirmation'],
+        )
+    except TenantDeletionError as exc:
+        delete_form.add_error(None, str(exc))
+        return render(request, 'platform/tenant_detail.html', {
+            'tenant': tenant,
+            'grant': None,
+            'snapshot': None,
+            'form': TenantAccessStartForm(),
+            'can_delete': True,
+            'delete_form': delete_form,
+        }, status=409)
+
+    messages.success(request, f'Tenant "{tenant.name}" and its tenant data were permanently deleted.')
+    return redirect('platform:dashboard')
 
 
 @require_POST

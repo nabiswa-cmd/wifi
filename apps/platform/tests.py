@@ -1,7 +1,11 @@
 from django.test import TestCase, override_settings
+from django.utils import timezone
 
 from apps.accounts.models import Role, StaffProfile, User
-from apps.billing.models import Shareholder
+from apps.billing.models import Payment, Shareholder
+from apps.customers.models import Customer
+from apps.mikrotik.models import MikroTikRouter
+from apps.packages.models import InternetPackage
 from apps.tenants.models import Tenant, TenantMembership
 
 from .models import (
@@ -187,6 +191,127 @@ class PlatformAdminTests(TestCase):
             HTTP_HOST=tenant.primary_domain or 'only-tenant.logicisp.test',
         )
         self.assertEqual(response.status_code, 403)
+
+    def test_platform_owner_can_permanently_delete_tenant_and_preserve_shared_users(self):
+        tenant = Tenant.objects.create(
+            name='Delete tenant',
+            slug='delete-tenant',
+            status=Tenant.Status.ACTIVE,
+        )
+        other_tenant = Tenant.objects.create(
+            name='Retained tenant',
+            slug='retained-tenant',
+            status=Tenant.Status.ACTIVE,
+        )
+        shared_user = User.objects.create_user(
+            username='shared-tenant-user',
+            email='shared@example.test',
+            password='strong-test-password',
+            is_staff_account=True,
+        )
+        role = Role.objects.get(name=Role.RoleName.ADMIN)
+        TenantMembership.objects.create(tenant=tenant, user=shared_user, role=role)
+        other_membership = TenantMembership.objects.create(
+            tenant=other_tenant,
+            user=shared_user,
+            role=role,
+        )
+        customer = Customer.objects.create(
+            tenant=tenant,
+            user=shared_user,
+            full_name='Shared User',
+            phone_number='+254700000000',
+        )
+        package = InternetPackage.objects.create(
+            tenant=tenant,
+            name='Tenant package',
+            price='100.00',
+            duration=1,
+        )
+        payment = Payment.objects.create(
+            tenant=tenant,
+            customer=customer,
+            package=package,
+            phone_number=customer.phone_number,
+            amount='100.00',
+        )
+        router = MikroTikRouter.objects.create(tenant=tenant, name='Delete Router')
+        PlatformAccessGrant.objects.create(
+            actor=self.user,
+            tenant=tenant,
+            reason='Deletion test grant.',
+            expires_at=timezone.now(),
+            ended_at=timezone.now(),
+        )
+        PlatformAuditEvent.objects.create(
+            actor=self.user,
+            action='tenant.test',
+            target_tenant=tenant,
+        )
+        self._login_with_mfa()
+
+        response = self.client.post(
+            f'/tenants/{tenant.pk}/delete/',
+            {'confirmation': tenant.slug},
+            **self.host,
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(Tenant.objects.filter(pk=tenant.pk).exists())
+        self.assertFalse(Customer.objects.filter(pk=customer.pk).exists())
+        self.assertFalse(InternetPackage.objects.filter(pk=package.pk).exists())
+        self.assertFalse(Payment.objects.filter(pk=payment.pk).exists())
+        self.assertFalse(MikroTikRouter.objects.filter(pk=router.pk).exists())
+        self.assertFalse(TenantMembership.objects.filter(tenant_id=tenant.pk).exists())
+        self.assertFalse(PlatformAccessGrant.objects.filter(tenant_id=tenant.pk).exists())
+        self.assertTrue(User.objects.filter(pk=shared_user.pk).exists())
+        self.assertTrue(TenantMembership.objects.filter(pk=other_membership.pk).exists())
+        self.assertTrue(PlatformAuditEvent.objects.filter(
+            action='tenant.deleted',
+            target_tenant__isnull=True,
+            target_id=str(tenant.pk),
+            metadata__slug=tenant.slug,
+        ).exists())
+        self.assertTrue(PlatformAuditEvent.objects.filter(
+            action='tenant.test',
+            target_tenant__isnull=True,
+        ).exists())
+
+    def test_tenant_delete_requires_exact_slug_confirmation(self):
+        tenant = Tenant.objects.create(
+            name='Confirm tenant',
+            slug='confirm-tenant',
+            status=Tenant.Status.ACTIVE,
+        )
+        self._login_with_mfa()
+
+        response = self.client.post(
+            f'/tenants/{tenant.pk}/delete/',
+            {'confirmation': 'wrong-slug'},
+            **self.host,
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(Tenant.objects.filter(pk=tenant.pk).exists())
+
+    def test_only_platform_owner_can_delete_tenant(self):
+        tenant = Tenant.objects.create(
+            name='Protected tenant',
+            slug='protected-tenant',
+            status=Tenant.Status.ACTIVE,
+        )
+        self.staff.role = PlatformStaff.Role.OPERATIONS
+        self.staff.save(update_fields=['role', 'updated_at'])
+        self._login_with_mfa()
+
+        response = self.client.post(
+            f'/tenants/{tenant.pk}/delete/',
+            {'confirmation': tenant.slug},
+            **self.host,
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(Tenant.objects.filter(pk=tenant.pk).exists())
 
 
 @override_settings(ALLOWED_HOSTS=['*'], PLATFORM_BASE_DOMAIN='logicisp.test')
