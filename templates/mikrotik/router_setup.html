@@ -5,12 +5,16 @@
   <h2>Set up your MikroTik router</h2>
   <p><strong>Central RADIUS is the recommended RouterOS 7 setup.</strong> RouterOS 6 uses the on-site agent so it does not require a separate L2TP/IPsec server.</p>
   <p><strong>You do not need access to a <code>.env</code> file.</strong> Use this page to configure each of your routers. The platform operator configures shared VPS connectivity once; each router's private VPN identity is generated and stored separately.</p>
+  <div role="note" style="margin:14px 0;padding:12px 14px;border:1px solid #d5e0ea;border-radius:8px;background:#f1f5f9;">
+    <strong>For a newly reset router:</strong> on many models, <code>ether1</code> is the WAN port and <code>ether2</code> is the customer LAN port. These are suggestions only; confirm the port names in Winbox with <code>/interface print</code>. Choose <strong>Automatic DHCP</strong> for WAN unless your ISP gave you a static IP and gateway. In DHCP mode, leave WAN address and gateway empty. The Hotspot DNS name can stay <code>login.hotspot</code>; it is not your tenant's website.
+  </div>
   <ol>
     <li>Have the VPS administrator configure the private VPN and FreeRADIUS first. The app cannot install or configure these VPS services.</li>
     <li>Connect with Winbox, open <strong>New Terminal</strong>, run <code>/interface print</code> to identify the actual WAN and LAN interfaces, and back up with <code>/export file=before-logic-setup</code>.</li>
     <li>Choose RouterOS 6 or 7 and Hotspot, PPPoE, or both. Choose the on-site agent for RouterOS 6; RouterOS 7 can use central RADIUS or the agent.</li>
     <li>Enter the network details, save, review the generated commands, then paste them into Winbox Terminal. Do not sell access until the VPN/RADIUS connection reports <strong>Connected</strong>.</li>
   </ol>
+  <p><strong>Important:</strong> this setup does not reset or erase the router. A normal factory reset may leave default bridge, DHCP, firewall, and NAT rules that conflict with the generated commands. Back up first and do not paste the preview over an existing configuration without reviewing it.</p>
   {% if setup and setup.access_backend == 'RADIUS' %}
   <p><strong>Central RADIUS:</strong> RouterOS authenticates Hotspot/PPPoE users through the private VPN. RouterOS 7 can also receive authenticated Disconnect-Messages to end an active session early. VPS-wide connection values are managed by the platform operator; this router's unique VPN identity and RADIUS secret are generated and stored for this tenant automatically. Existing local RouterOS users can shadow RADIUS accounts and must be reviewed before migration.</p>
   {% else %}
@@ -75,7 +79,7 @@ notepad .env
     {{ router_form.as_p }}
     <hr>
     <h3>Network and service setup</h3>
-    <p>Use RouterOS interface names as displayed by <code>/interface print</code>. Choose a separate WAN and LAN interface. These commands create resources and may need adaptation if the router is already configured.</p>
+    <p>Use RouterOS interface names as displayed by <code>/interface print</code>. Choose a separate WAN and LAN interface. For a typical new setup, use <code>ether1</code> for WAN and <code>ether2</code> for LAN only after confirming those ports on your model. These commands create resources and may need adaptation if the router is already configured.</p>
     {{ setup_form.as_p }}
     <button class="btn" type="submit">Save and preview commands</button>
   </form>

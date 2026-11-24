@@ -1,0 +1,43 @@
+{% extends "core/admin_base.html" %}
+{% block title %}Business Profile &middot; {{ branding.business_name }}{% endblock %}
+{% block admin_title %}Business Profile{% endblock %}
+{% block admin_content %}
+<div class="card" style="max-width:760px;">
+  <h2 style="margin-top:0;">Your business and customer portal</h2>
+  <p>Set the business name customers see and the web address where they find your Hotspot packages and sign-in options. Your router uses this tenant-specific portal address.</p>
+
+  {% if portal_domain %}
+  <p><strong>Current customer portal:</strong> <a href="https://{{ portal_domain }}/" target="_blank" rel="noopener noreferrer">https://{{ portal_domain }}/</a></p>
+  {% endif %}
+
+  {% if not platform_base_domain %}
+  <div role="alert" style="margin:14px 0;padding:12px 14px;border:1px solid #e8c1c1;border-radius:8px;background:#fff2f2;">The platform domain is not configured. Contact platform support before changing your portal address.</div>
+  {% endif %}
+
+  <form method="post">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+
+    <p>
+      <label for="{{ form.business_name.id_for_label }}">{{ form.business_name.label }}</label>
+      {{ form.business_name }}
+      {{ form.business_name.errors }}
+    </p>
+
+    <p>
+      <label for="{{ form.subdomain.id_for_label }}">{{ form.subdomain.label }}</label>
+      <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span>https://</span>{{ form.subdomain }}<span>.{{ platform_base_domain|default:"your-domain.example" }}/</span>
+      </span>
+      {{ form.subdomain.errors }}
+      <small>{{ form.subdomain.help_text }}</small>
+    </p>
+
+    <div role="note" style="margin:14px 0;padding:12px 14px;border:1px solid #d5e0ea;border-radius:8px;background:#f1f5f9;">
+      Saving sends an individual email with the updated portal address to active tenant admins and shareholders. If email delivery is unavailable, the profile still saves and the page will show what needs attention. Saving again retries notifications.
+    </div>
+    <p><strong>Address change:</strong> customers should use the new URL after you save. Update any links or printed materials that use the old address.</p>
+    <button class="btn" type="submit" {% if not platform_base_domain %}disabled{% endif %}>Save and notify my team</button>
+  </form>
+</div>
+{% endblock %}

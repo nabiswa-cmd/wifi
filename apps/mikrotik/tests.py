@@ -325,9 +325,13 @@ class RouterSetupPageTests(TestCase):
             response.context['setup_form']['access_backend'].value(),
             MikroTikSetup.AccessBackend.RADIUS,
         )
+        self.assertEqual(response.context['setup_form']['wan_interface'].value(), 'ether1')
+        self.assertEqual(response.context['setup_form']['lan_interface'].value(), 'ether2')
+        self.assertEqual(response.context['setup_form']['hotspot_dns_name'].value(), 'login.hotspot')
         self.assertFalse(response.context['router_form'].fields['host'].required)
         self.assertContains(response, 'Central RADIUS is the recommended RouterOS 7 setup')
         self.assertContains(response, 'RouterOS 6 uses the on-site agent')
+        self.assertContains(response, 'leave WAN address and gateway empty')
 
     def test_router_create_shows_one_time_token_and_safe_preview(self):
         response = self.client.post(

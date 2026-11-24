@@ -3,8 +3,16 @@ import re
 from django import forms
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
+from django.utils.text import slugify
 
-from .models import TenantDarajaSettings, TenantPayoutProfile
+from .models import Tenant, TenantDarajaSettings, TenantPayoutProfile
+
+
+RESERVED_TENANT_SLUGS = {
+    'admin', 'api', 'ftp', 'mail', 'media', 'ns1', 'ns2', 'radius', 'smtp',
+    'static', 'vpn', 'www',
+}
+TENANT_SUBDOMAIN_PATTERN = re.compile(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$')
 
 
 class TenantBusinessNameForm(forms.Form):
@@ -14,6 +22,49 @@ class TenantBusinessNameForm(forms.Form):
         required=False,
         widget=forms.TextInput(attrs={'id': 'google-business-name'}),
     )
+
+
+class TenantBusinessProfileForm(forms.Form):
+    business_name = forms.CharField(
+        max_length=150,
+        label='Business or ISP name',
+    )
+    subdomain = forms.CharField(
+        max_length=63,
+        label='Customer portal address',
+        help_text='Choose the first part of your portal URL. Use letters, numbers, and hyphens.',
+        widget=forms.TextInput(attrs={'autocomplete': 'off', 'spellcheck': 'false'}),
+    )
+
+    def __init__(self, *args, tenant, platform_base_domain, **kwargs):
+        self.tenant = tenant
+        self.platform_base_domain = platform_base_domain
+        super().__init__(*args, **kwargs)
+        if not self.is_bound:
+            self.initial.setdefault('business_name', tenant.name)
+            self.initial.setdefault('subdomain', tenant.slug)
+
+    def clean_business_name(self):
+        name = self.cleaned_data['business_name'].strip()
+        if not name:
+            raise ValidationError('Enter your business or ISP name.')
+        return name
+
+    def clean_subdomain(self):
+        subdomain = slugify(self.cleaned_data['subdomain'], allow_unicode=False)
+        if not TENANT_SUBDOMAIN_PATTERN.fullmatch(subdomain):
+            raise ValidationError(
+                'Use a single URL label of 1–63 letters, numbers, or hyphens; it must start and end with a letter or number.'
+            )
+        if subdomain in RESERVED_TENANT_SLUGS:
+            raise ValidationError('That portal address is reserved. Choose another one.')
+        if Tenant.objects.exclude(pk=self.tenant.pk).filter(slug=subdomain).exists():
+            raise ValidationError('That portal address is already in use. Choose another one.')
+        if self.platform_base_domain:
+            domain = f'{subdomain}.{self.platform_base_domain}'
+            if Tenant.objects.exclude(pk=self.tenant.pk).filter(primary_domain__iexact=domain).exists():
+                raise ValidationError('That portal address is already in use. Choose another one.')
+        return subdomain
 
 
 class TenantSignupForm(forms.Form):

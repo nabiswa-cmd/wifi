@@ -10,9 +10,12 @@ from urllib.parse import urlencode, urlsplit
 import requests
 from django.conf import settings
 from django.contrib.auth import login
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
 from django.contrib.auth.hashers import check_password, make_password
 from django.core.mail import EmailMultiAlternatives
 from django.db import IntegrityError, transaction
+from django.http import HttpResponseForbidden
 from django.shortcuts import redirect, render
 from django.template.loader import render_to_string
 from django.urls import reverse
@@ -25,6 +28,8 @@ from apps.core.rate_limits import is_rate_limited
 
 from .forms import (
     TenantBusinessNameForm,
+    TenantBusinessProfileForm,
+    RESERVED_TENANT_SLUGS,
     TenantSignupForm,
     TenantSignupVerificationForm,
 )
@@ -39,11 +44,6 @@ OTP_MAX_SENDS_PER_WINDOW = 5
 OTP_MAX_ATTEMPTS = 5
 GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token'
 GOOGLE_USERINFO_URL = 'https://openidconnect.googleapis.com/v1/userinfo'
-RESERVED_TENANT_SLUGS = {
-    'admin', 'api', 'ftp', 'mail', 'media', 'ns1', 'ns2', 'smtp', 'static', 'www',
-}
-
-
 def _trusted_google_picture_url(value):
     if not isinstance(value, str) or not value:
         return ''
@@ -97,6 +97,12 @@ def _tenant_dashboard_url(request, tenant):
     domain = tenant.primary_domain or f'{tenant.slug}.{settings.PLATFORM_BASE_DOMAIN}'
     scheme = 'https' if request.is_secure() else 'http'
     return f'{scheme}://{domain}{reverse("core:dashboard")}'
+
+
+def _tenant_business_profile_url(request, tenant):
+    domain = tenant.primary_domain or f'{tenant.slug}.{settings.PLATFORM_BASE_DOMAIN}'
+    scheme = 'https' if request.is_secure() else 'http'
+    return f'{scheme}://{domain}{reverse("tenants:business_profile")}'
 
 
 def _tenant_slug_for_name(name):
@@ -189,10 +195,12 @@ def _send_signup_otp(pending, code):
 
 
 def _send_tenant_welcome(request, tenant, owner):
+    if settings.EMAIL_BACKEND == 'django.core.mail.backends.console.EmailBackend':
+        return False
     context = {
         'business_name': tenant.name,
         'owner_name': owner.get_full_name() or owner.email,
-        'portal_url': _tenant_dashboard_url(request, tenant),
+        'portal_url': _tenant_business_profile_url(request, tenant),
     }
     subject = f'Welcome to LOGIC ISP, {tenant.name}'
     text_body = render_to_string('emails/tenant_welcome.txt', context)
@@ -206,6 +214,161 @@ def _send_tenant_welcome(request, tenant, owner):
     email.attach_alternative(html_body, 'text/html')
     if email.send(fail_silently=False) != 1:
         raise OSError('The email backend did not accept the welcome email.')
+    return True
+
+
+def _notify_tenant_welcome(request, tenant, owner):
+    try:
+        sent = _send_tenant_welcome(request, tenant, owner)
+    except (OSError, smtplib.SMTPException, ValueError):
+        logger.exception('Could not send tenant welcome email to %s', owner.email)
+        sent = False
+    if not sent:
+        messages.warning(
+            request,
+            'Your account is ready, but the welcome email was not delivered. '
+            'You can finish setup from Business Profile; check the outgoing email settings to send emails.',
+        )
+
+
+def _send_tenant_profile_notifications(request, tenant):
+    from apps.billing.models import Shareholder
+
+    users = [request.user]
+    users.extend(
+        membership.user
+        for membership in TenantMembership.objects.filter(
+            tenant=tenant,
+            is_active=True,
+            role__name__in=(Role.RoleName.ADMIN, Role.RoleName.SUPER_ADMIN),
+        ).select_related('user')
+    )
+    users.extend(
+        shareholder.user
+        for shareholder in Shareholder._base_manager.filter(
+            tenant=tenant,
+            is_active=True,
+        ).select_related('user')
+    )
+    recipients = {}
+    for user in users:
+        email_address = (user.email or '').strip()
+        if email_address:
+            recipients.setdefault(
+                email_address.casefold(),
+                (email_address, user.get_full_name() or user.username or email_address),
+            )
+
+    if settings.EMAIL_BACKEND == 'django.core.mail.backends.console.EmailBackend':
+        return 0, len(recipients), False
+
+    portal_url = f"{'https' if request.is_secure() else 'http'}://{tenant.primary_domain}/"
+    dashboard_url = _tenant_business_profile_url(request, tenant)
+    sent = 0
+    failed = 0
+    for email_address, recipient_name in recipients.values():
+        context = {
+            'business_name': tenant.name,
+            'dashboard_url': dashboard_url,
+            'portal_url': portal_url,
+            'recipient_name': recipient_name,
+        }
+        email = EmailMultiAlternatives(
+            subject=f'{tenant.name} portal details have been updated',
+            body=render_to_string('emails/tenant_portal_updated.txt', context),
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            to=[email_address],
+        )
+        email.attach_alternative(
+            render_to_string('emails/tenant_portal_updated.html', context),
+            'text/html',
+        )
+        try:
+            if email.send(fail_silently=False) == 1:
+                sent += 1
+            else:
+                failed += 1
+                logger.error('Email backend did not accept a tenant portal update email.')
+        except (OSError, smtplib.SMTPException, ValueError):
+            failed += 1
+            logger.exception('Could not send tenant portal update email to %s', email_address)
+    return sent, failed, True
+
+
+@login_required(login_url='core:admin_login')
+@require_http_methods(['GET', 'POST'])
+def business_profile(request):
+    tenant = getattr(request, 'tenant', None)
+    if tenant is None:
+        return HttpResponseForbidden('A tenant portal is required.')
+    staff_profile = getattr(request.user, 'staff_profile', None)
+    is_tenant_admin = bool(
+        request.user.is_staff_account
+        and staff_profile
+        and staff_profile.is_active_staff
+        and TenantMembership.objects.filter(
+        tenant=tenant,
+        user=request.user,
+        is_active=True,
+        role__name__in=(Role.RoleName.ADMIN, Role.RoleName.SUPER_ADMIN),
+        ).exists()
+    )
+    if not is_tenant_admin:
+        return HttpResponseForbidden('Only tenant admins can change business profile settings.')
+
+    if request.method == 'POST':
+        form = TenantBusinessProfileForm(
+            request.POST,
+            tenant=tenant,
+            platform_base_domain=settings.PLATFORM_BASE_DOMAIN,
+        )
+        if form.is_valid():
+            if not settings.PLATFORM_BASE_DOMAIN:
+                form.add_error(None, 'The platform domain is not configured. Contact platform support.')
+            else:
+                tenant.name = form.cleaned_data['business_name']
+                tenant.slug = form.cleaned_data['subdomain']
+                tenant.primary_domain = f'{tenant.slug}.{settings.PLATFORM_BASE_DOMAIN}'
+                try:
+                    with transaction.atomic():
+                        tenant.save(update_fields=('name', 'slug', 'primary_domain', 'updated_at'))
+                except IntegrityError:
+                    tenant.refresh_from_db()
+                    form.add_error('subdomain', 'That portal address is already in use. Choose another one.')
+                else:
+                    sent, failed, email_configured = _send_tenant_profile_notifications(request, tenant)
+                    if not email_configured:
+                        messages.warning(
+                            request,
+                            'Your business profile was saved, but emails were not sent because the email backend '
+                            'is set to the console. Configure SMTP to send notifications.',
+                        )
+                    elif failed:
+                        messages.warning(
+                            request,
+                            f'Your business profile was saved. {sent} notification email(s) were accepted, '
+                            f'but {failed} could not be delivered. Check email settings and save again to retry.',
+                        )
+                    else:
+                        messages.success(
+                            request,
+                            f'Your business profile was saved and {sent} notification email(s) were sent.',
+                        )
+                    return redirect(_tenant_business_profile_url(request, tenant))
+    else:
+        form = TenantBusinessProfileForm(
+            tenant=tenant,
+            platform_base_domain=settings.PLATFORM_BASE_DOMAIN,
+        )
+
+    portal_domain = tenant.primary_domain or (
+        f'{tenant.slug}.{settings.PLATFORM_BASE_DOMAIN}' if settings.PLATFORM_BASE_DOMAIN else ''
+    )
+    return render(request, 'tenants/business_profile.html', {
+        'form': form,
+        'portal_domain': portal_domain,
+        'platform_base_domain': settings.PLATFORM_BASE_DOMAIN,
+    })
 
 
 def _issue_otp(pending, now):
@@ -404,10 +567,7 @@ def verify_signup_email(request):
 
     request.session.pop('tenant_signup_email', None)
     login(request, owner, backend='django.contrib.auth.backends.ModelBackend')
-    try:
-        _send_tenant_welcome(request, tenant, owner)
-    except (OSError, smtplib.SMTPException):
-        logger.exception('Could not send tenant welcome email to %s', owner.email)
+    _notify_tenant_welcome(request, tenant, owner)
     return redirect(_tenant_dashboard_url(request, tenant))
 
 
@@ -613,10 +773,7 @@ def google_one_tap(request):
                 status=400,
             )
         login(request, owner, backend='django.contrib.auth.backends.ModelBackend')
-        try:
-            _send_tenant_welcome(request, tenant, owner)
-        except (OSError, smtplib.SMTPException):
-            logger.exception('Could not send tenant welcome email to %s', owner.email)
+        _notify_tenant_welcome(request, tenant, owner)
         return redirect(_tenant_dashboard_url(request, tenant))
 
     tenant = getattr(request, 'tenant', None)
@@ -773,10 +930,7 @@ def google_callback(request):
                 status=503,
             )
         login(request, owner, backend='django.contrib.auth.backends.ModelBackend')
-        try:
-            _send_tenant_welcome(request, tenant, owner)
-        except (OSError, smtplib.SMTPException):
-            logger.exception('Could not send tenant welcome email to %s', owner.email)
+        _notify_tenant_welcome(request, tenant, owner)
         return redirect(_tenant_dashboard_url(request, tenant))
 
     if flow_state.get('flow') != 'login':

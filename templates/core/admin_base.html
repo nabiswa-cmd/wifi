@@ -15,6 +15,7 @@
       <div class="sidebar-section">Overview</div>
       <a href="{% url 'core:dashboard' %}" class="{% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}">Dashboard</a>
       {% if tenant_role == 'ADMIN' or tenant_role == 'SUPER_ADMIN' %}
+      <a href="{% url 'tenants:business_profile' %}" class="{% if request.resolver_match.url_name == 'business_profile' %}active{% endif %}">Business Profile</a>
       <a href="{% url 'core:platform_billing' %}" class="{% if request.resolver_match.url_name == 'platform_billing' %}active{% endif %}">Platform Subscription</a>
       <a href="{% url 'core:team' %}" class="{% if request.resolver_match.url_name == 'team' or request.resolver_match.url_name == 'update_team_member' %}active{% endif %}">Team access</a>
       {% endif %}

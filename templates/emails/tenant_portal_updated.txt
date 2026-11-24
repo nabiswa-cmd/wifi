@@ -1,0 +1,10 @@
+Hello {{ recipient_name }},
+
+The customer portal for {{ business_name }} has been updated.
+
+Customer portal: {{ portal_url }}
+Business Profile and admin portal: {{ dashboard_url }}
+
+Please use the customer portal address above for future customer sign-ins and package purchases.
+
+LOGIC ISP

@@ -100,6 +100,35 @@ class MikroTikSetupForm(forms.ModelForm):
             'pppoe_local_address': forms.TextInput(attrs={'placeholder': '10.30.0.1/24'}),
         }
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if not self.is_bound and not self.instance.pk:
+            if not self.initial.get('wan_interface'):
+                self.initial['wan_interface'] = 'ether1'
+            if not self.initial.get('lan_interface'):
+                self.initial['lan_interface'] = 'ether2'
+            self.initial['hotspot_dns_name'] = 'login.hotspot'
+        self.fields['wan_interface'].help_text = (
+            'Suggested on many MikroTik models: ether1. Confirm the actual port name with /interface print.'
+        )
+        self.fields['lan_interface'].help_text = (
+            'Suggested on many MikroTik models: ether2. Connect your customer switch or access point here; '
+            'confirm the actual port name with /interface print.'
+        )
+        self.fields['wan_mode'].help_text = (
+            'Use Automatic DHCP when the modem/ISP provides an address automatically. Choose Static IP only '
+            'when your ISP gave you a fixed address and gateway.'
+        )
+        self.fields['wan_address'].help_text = (
+            'Only for Static IP mode. Leave blank when WAN mode is Automatic DHCP.'
+        )
+        self.fields['wan_gateway'].help_text = (
+            'Only for Static IP mode. Leave blank when WAN mode is Automatic DHCP.'
+        )
+        self.fields['hotspot_dns_name'].help_text = (
+            'Router-local Hotspot name, not your tenant website. The suggested login.hotspot is fine for a new setup.'
+        )
+
     def clean(self):
         cleaned = super().clean()
         if cleaned.get('access_backend') == MikroTikSetup.AccessBackend.RADIUS:

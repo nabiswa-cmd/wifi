@@ -134,6 +134,8 @@ class TenantResolutionMiddleware(MiddlewareMixin):
                 and membership.role.name in ('ADMIN', 'SUPER_ADMIN')
             )
             if can_manage_billing:
+                if request.path == '/admin-portal/business-profile/':
+                    return None
                 if (
                     request.method in ('GET', 'HEAD', 'OPTIONS')
                     and request.path in SUSPENDED_READ_PATHS
