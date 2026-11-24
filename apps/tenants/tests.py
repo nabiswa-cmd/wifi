@@ -810,6 +810,25 @@ class TenantSignupTests(TestCase):
         )
         self.assertEqual(self.client.session['_auth_user_id'], str(user.pk))
 
+    def test_google_login_on_platform_root_resolves_the_default_tenant(self):
+        tenant = Tenant.objects.get(slug='logic-isp')
+        user = User.objects.create_user(
+            username='default-google-owner',
+            email='default-google@example.test',
+            password=None,
+            is_staff_account=True,
+        )
+        role = Role.objects.get(name=Role.RoleName.ADMIN)
+        TenantMembership.objects.create(tenant=tenant, user=user, role=role)
+
+        response = self.client.get(reverse('tenants:google_login'), **self.host)
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            self.client.session['tenant_google_auth']['tenant_slug'],
+            tenant.slug,
+        )
+
     def test_tenant_signup_rejects_console_email_backend_in_production(self):
         with override_settings(
             DEBUG=False,

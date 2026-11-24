@@ -33,6 +33,7 @@ from .forms import (
     TenantSignupForm,
     TenantSignupVerificationForm,
 )
+from .hosts import resolve_tenant_host
 from .models import Tenant, TenantMembership, TenantSignupVerification
 
 logger = logging.getLogger(__name__)
@@ -807,10 +808,17 @@ def google_one_tap(request):
 
 @require_GET
 def login_with_google(request):
+    tenant = getattr(request, 'tenant', None) or resolve_tenant_host(request.get_host())
+    if tenant is None:
+        return render(request, 'core/login.html', {
+            'error': 'Tenant portal not found. Open your business portal address.',
+            'google_oauth_enabled': _google_oauth_enabled(),
+            'google_client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
+        }, status=404)
     return _begin_google_auth(
         request,
         flow='login',
-        tenant_slug=request.tenant.slug,
+        tenant_slug=tenant.slug,
     )
 
 

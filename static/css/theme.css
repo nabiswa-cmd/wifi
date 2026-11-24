@@ -422,7 +422,5 @@ th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--co
    colour shown instantly while the picture downloads. */
 body { background-color: var(--color-bg); }
 @media (max-width: 800px) {
-  :root,
-  [data-theme="light"] { --bg-image: url("/static/images/bg-light-sm.webp"); }
-  [data-theme="dark"] { --bg-image: url("/static/images/bg-dark-sm.webp"); }
+  body { background: var(--color-bg); }
 }
