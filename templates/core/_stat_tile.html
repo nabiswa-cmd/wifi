@@ -18,15 +18,5 @@ without it the tile is not clickable).
       <span class="stat-value">{% if prefix %}<small>{{ prefix }}</small> {% endif %}{{ value }}</span>
       {% endif %}
   </span>
-  {% if label == "Active Users" %}
-  <span class="wifi-decoration" aria-hidden="true">
-    <svg viewBox="0 0 64 64">
-      <path class="wifi-small" d="M23 42 Q32 33 41 42"/>
-      <circle class="wifi-dot" cx="32" cy="52" r="4"/>
-      <path class="wifi-medium" d="M14 31 Q32 15 50 31"/>
-      <path class="wifi-large" d="M5 20 Q32 -4 59 20"/>
-    </svg>
-  </span>
-  <span class="rain-container" aria-hidden="true"></span>
-  {% endif %}
+  {# The Wi-Fi signal and the rain are added to every clickable tile by static/js/signal-buttons.js #}
   {% if href %}</a>{% else %}</div>{% endif %}

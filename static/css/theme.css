@@ -145,7 +145,6 @@ body {
   cursor: pointer; background: var(--color-primary); color: var(--color-on-primary);
   box-shadow: none; transition: transform .15s ease, background-color .15s ease;
 }
-.btn:hover { transform: translateY(-1px); }
 .btn-secondary { background: var(--color-surface-alt); color: var(--color-text); border: 1px solid var(--color-border); }
 
 /* Compact package card  a small teal "header strip" (name + dot
@@ -288,7 +287,7 @@ th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--co
   color: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.2);
   animation: fabFloat 3s ease-in-out infinite;
 }
-.fab:hover { animation-play-state: paused; transform: translateY(-3px); }
+.fab:hover { animation-play-state: paused; }
 .fab-whatsapp { background: #25D366; }
 .fab-call { background: var(--color-primary); animation-delay: .4s; }
 @keyframes fabFloat {

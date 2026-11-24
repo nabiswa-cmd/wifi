@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Platform administration{% endblock %} · LOGICISP</title>
+  {% load static %}
+  <link rel="stylesheet" href="{% static 'css/signal-buttons.css' %}?v=1">
   <style>
     :root { color-scheme: light; font-family: system-ui, sans-serif; color: #17212b; background: #f3f6f8; }
     body { margin: 0; }
@@ -59,5 +61,6 @@
     {% endif %}
     {% block content %}{% endblock %}
   </main>
+  <script src="{% static 'js/signal-buttons.js' %}?v=1"></script>
 </body>
 </html>

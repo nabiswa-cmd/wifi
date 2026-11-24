@@ -583,7 +583,6 @@
   color: var(--color-text); cursor: pointer;
   transition: color .15s ease;
 }
-.bm-close:hover { color: var(--bm-hover); }
 .bm-summary { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
 .bm-summary-name { font-family: var(--bm-script); font-size: 2.6rem; font-weight: 700; line-height: 1; color: var(--color-text); }
 .bm-summary-price { font-size: 1.75rem; font-weight: 700; color: var(--color-text); white-space: nowrap; }
@@ -592,9 +591,10 @@
 .bm-body { padding: 20px 22px 22px; }
 .bm-heading { margin: 0 0 8px; font-family: var(--bm-script); font-size: 1.9rem; font-weight: 700; line-height: 1.1; letter-spacing: 0; color: var(--color-text-muted); }
 
-/* step 1: payment method rows. On hover the whole button fills with the hover
-   colour and the text switches to dark navy (white on this teal is only 1.5:1,
-   dark navy is 11.5:1), so it stays readable. No underline, border or glow. */
+/* step 1: payment method rows. Hover shows only the Wi-Fi signal (see
+   signal-buttons.css), with no colour change. Keyboard focus and press still
+   fill the row, and then the text switches to dark navy (white on this teal is
+   only 1.5:1, dark navy is 11.5:1), so it stays readable. */
 .bm-method {
   position: relative; overflow: hidden;
   display: flex; align-items: center; gap: 14px; width: 100%;
@@ -606,10 +606,10 @@
 }
 .bm-method { transition: background-color .18s ease, border-color .18s ease; }
 .bm-method:last-child { margin-bottom: 0; }
-.bm-method:hover, .bm-method:focus-visible { background: var(--bm-hover); border-color: var(--bm-hover); }
+.bm-method:focus-visible { background: var(--bm-hover); border-color: var(--bm-hover); }
 .bm-method:active { background: #3fcfba; border-color: #3fcfba; }
 .bm-method .bm-method-text { transition: color .18s ease; }
-.bm-method:hover .bm-method-text, .bm-method:focus-visible .bm-method-text,
+.bm-method:focus-visible .bm-method-text,
 .bm-method:active .bm-method-text { color: #06201c; text-shadow: none; }
 .bm-method:focus-visible, .bm-back:focus-visible, .bm-close:focus-visible, .bm-pay:focus-visible {
   outline: 2px solid #fff; outline-offset: 2px;
@@ -632,7 +632,6 @@
   background: transparent; border: 0; border-radius: 8px; cursor: pointer;
   transition: color .15s ease;
 }
-.bm-back:hover { color: var(--bm-hover); }
 .bm-label { display: block; margin: 0 0 6px; font-family: var(--bm-script); font-size: 1.9rem; font-weight: 700; line-height: 1.1; letter-spacing: 0; color: var(--color-text); }
 #buy-modal-overlay .modal-card input {
   display: block; width: 100%; margin: 0; padding: 13px 15px;
@@ -656,17 +655,15 @@
   border: 0; border-radius: 10px; box-shadow: none;
   transition: background-color .15s ease;
 }
-#buy-modal-overlay .btn.bm-pay:hover { background: var(--bm-hover); transform: none; filter: none; }
 #buy-modal-overlay .btn.bm-pay:active { background: #3fcfba; }
 
 /* Cancel / Close / Call support / Copy: the modal forces white text, but the theme gives these
    buttons a pale background in light mode (white on pale blue is about 1.15:1). Same treatment as
-   the Pay button: near-white fill, dark navy text, teal fill on hover. */
+   the Pay button: near-white fill, dark navy text. */
 #buy-modal-overlay .modal-card .btn-secondary {
   background: rgba(255, 255, 255, .92); color: #12233d; border: 0; text-shadow: none;
   transition: background-color .15s ease;
 }
-#buy-modal-overlay .modal-card .btn-secondary:hover { background: var(--bm-hover); color: #06201c; transform: none; }
 #buy-modal-overlay .btn.bm-pay:disabled { opacity: .6; cursor: default; background: #fff; }
 
 /* step 3: loader (colours come from the variables set on the card; text uses the modal font) */
