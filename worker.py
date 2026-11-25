@@ -8,6 +8,7 @@ Loops forever, calling the management commands on an interval:
   - process_platform_subscriptions (every PLATFORM_BILLING_INTERVAL_SECONDS)
   - process_customer_payments (every CUSTOMER_PAYMENT_INTERVAL_SECONDS)
   - sync_mikrotik         (every SYNC_INTERVAL_SECONDS)
+  - process_sms           (every SMS_INTERVAL_SECONDS, default 15)
   - purge_tenant_signup_verifications (every SIGNUP_CLEANUP_INTERVAL_SECONDS)
 """
 import os
@@ -26,6 +27,8 @@ SIGNUP_CLEANUP_INTERVAL_SECONDS = int(os.environ.get('SIGNUP_CLEANUP_INTERVAL_SE
 PLATFORM_BILLING_INTERVAL_SECONDS = int(os.environ.get('PLATFORM_BILLING_INTERVAL_SECONDS', '60'))
 CUSTOMER_PAYMENT_INTERVAL_SECONDS = int(os.environ.get('CUSTOMER_PAYMENT_INTERVAL_SECONDS', '10'))
 
+SMS_INTERVAL_SECONDS = int(os.environ.get('SMS_INTERVAL_SECONDS', '15'))
+
 
 def main():
     last_expiry = 0.0
@@ -33,6 +36,7 @@ def main():
     last_customer_payments = 0.0
     last_sync = 0.0
     last_signup_cleanup = 0.0
+    last_sms = 0.0
     print('Worker started.', flush=True)
     while True:
         now = time.monotonic()
@@ -70,6 +74,13 @@ def main():
             except Exception as exc:  # noqa: BLE001
                 print(f'purge_tenant_signup_verifications failed: {exc}', flush=True)
             last_signup_cleanup = now
+
+        if now - last_sms >= SMS_INTERVAL_SECONDS:
+            try:
+                call_command('process_sms')
+            except Exception as exc:  # noqa: BLE001
+                print(f'process_sms failed: {exc}', flush=True)
+            last_sms = now
 
         time.sleep(5)
 

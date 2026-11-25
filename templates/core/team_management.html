@@ -1,0 +1,69 @@
+{% extends "core/admin_base.html" %}
+{% block admin_title %}Team access{% endblock %}
+{% block admin_content %}
+<section class="card">
+  <h2>Team access</h2>
+  <p>Invite staff and manage access for this business. Team roles only apply to this tenant. Shareholder and platform-company access cannot be granted here.</p>
+  <form method="post" class="team-invite-form">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button class="btn btn-primary" type="submit">Add team member</button>
+  </form>
+</section>
+
+<section class="card" style="margin-top:16px;">
+  <h3>Current team</h3>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Staff member</th><th>Tenant role</th><th>Access</th><th>Update</th></tr>
+      </thead>
+      <tbody>
+        {% for member in members %}
+        <tr>
+          <td data-label="Staff member">
+            <strong>{{ member.user.get_full_name|default:member.user.email|default:member.user.username }}</strong>
+            {% if member.user.email %}<br><small>{{ member.user.email }}</small>{% endif %}
+          </td>
+          <td data-label="Tenant role">{{ member.role.get_name_display }}</td>
+          <td data-label="Access">
+            {% if member.is_active %}<span class="badge badge-success">Active</span>
+            {% else %}<span class="badge badge-warning">Disabled</span>{% endif %}
+          </td>
+          <td data-label="Update">
+            <form method="post" action="{% url 'core:update_team_member' member.pk %}" class="team-update-form">
+              {% csrf_token %}
+              <label>
+                <span class="sr-only">Role for {{ member.user.get_full_name|default:member.user.email|default:member.user.username }}</span>
+                {{ member.update_form.role }}
+              </label>
+              <label class="team-active-label">
+                {{ member.update_form.is_active }} Active
+              </label>
+              <button class="btn btn-secondary" type="submit">Save</button>
+            </form>
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="4">No manageable staff accounts yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+<style>
+  .team-invite-form { max-width: 560px; }
+  .team-invite-form p { display: grid; gap: 5px; margin: 12px 0; }
+  .team-invite-form input, .team-invite-form select, .team-update-form select {
+    min-height: 40px; padding: 8px 10px; border: 1px solid var(--color-border);
+    border-radius: 8px; background: var(--color-surface); color: var(--color-text);
+  }
+  .team-update-form { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .team-active-label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+  @media (max-width: 700px) {
+    .team-update-form { align-items: stretch; }
+    .team-update-form label:first-child, .team-update-form select { width: 100%; }
+  }
+</style>
+{% endblock %}

@@ -359,13 +359,6 @@
 </section>
 {% endif %}
 
-<div class="toast-stack" id="connectionToastStack">
-  <div class="toast toast-plain" id="connectionToast">
-    <span class="toast-icon"><i class="bi bi-info-lg"></i></span>
-    <span class="toast-msg">Offline? Enter your M-Pesa code below</span>
-    <button class="toast-close" type="button" aria-label="Dismiss" id="connectionToastClose">&times;</button>
-  </div>
-</div>
 {% endblock %}
 
 {% block extra_scripts %}
@@ -1888,17 +1881,6 @@
   }
 {% endif %}
 
-  // --- Connection-delay toast: shows once, auto-dismisses, or closes by hand ---
-  const connectionToast = document.getElementById('connectionToast');
-  const connectionToastClose = document.getElementById('connectionToastClose');
-  if (connectionToast) {
-    function dismissConnectionToast() {
-      connectionToast.classList.add('toast-leaving');
-      setTimeout(() => connectionToast.remove(), 350);
-    }
-    connectionToastClose.addEventListener('click', dismissConnectionToast);
-    setTimeout(dismissConnectionToast, 9000);
-  }
 })();
 </script>
 {% endblock %}

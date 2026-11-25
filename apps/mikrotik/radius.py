@@ -4,6 +4,7 @@ import re
 from datetime import timedelta
 
 from django.db import transaction
+from django.conf import settings
 from django.utils import timezone
 
 from apps.billing.models import Subscription, TenantSubscription
@@ -150,18 +151,27 @@ def radius_client_router(client_identifier):
 
 def authorize_radius_user(router, attributes):
     tenant = Tenant.objects.get(pk=router.tenant_id)
-    if tenant.status == Tenant.Status.SUSPENDED:
+    if tenant.status == Tenant.Status.CLOSED:
         return None
-    if TenantSubscription.objects.filter(
-        tenant_id=router.tenant_id,
-        status__in=[
-            TenantSubscription.Status.TRIAL,
-            TenantSubscription.Status.ACTIVE,
-            TenantSubscription.Status.PAST_DUE,
-        ],
-        current_period_end__lte=timezone.now(),
-    ).exists():
-        return None
+    # While a tenant is suspended (or its platform subscription has lapsed) the
+    # customer portal is switched off, so nobody can buy or renew. Customers who
+    # already paid keep service until their own package expires, because the
+    # account lookup below requires an unexpired paid subscription and the reply
+    # carries a Session-Timeout equal to the time left. Set
+    # SUSPENDED_TENANTS_HONOUR_PAID_ACCESS=False to cut everyone off instead.
+    if not getattr(settings, 'SUSPENDED_TENANTS_HONOUR_PAID_ACCESS', True):
+        if tenant.status == Tenant.Status.SUSPENDED:
+            return None
+        if TenantSubscription.objects.filter(
+            tenant_id=router.tenant_id,
+            status__in=[
+                TenantSubscription.Status.TRIAL,
+                TenantSubscription.Status.ACTIVE,
+                TenantSubscription.Status.PAST_DUE,
+            ],
+            current_period_end__lte=timezone.now(),
+        ).exists():
+            return None
 
     username = radius_attribute(attributes, 'User-Name').strip()
     if not username:

@@ -24,6 +24,15 @@ class PlatformHostMiddleware(MiddlewareMixin):
     def process_request(self, request):
         configured_host = request.get_host()
         hostname = urlsplit(f'//{configured_host}').hostname
+        base_domain = getattr(settings, 'PLATFORM_BASE_DOMAIN', '').strip('.').lower()
+        if hostname and base_domain and hostname.lower().rstrip('.') in (
+            base_domain,
+            f'www.{base_domain}',
+        ):
+            if not request.path.startswith('/admin-portal/'):
+                request.is_platform_host = True
+            return None
+
         expected_host = getattr(settings, 'PLATFORM_ADMIN_HOST', '')
         if not hostname or not expected_host or hostname.lower().rstrip('.') != expected_host:
             return None

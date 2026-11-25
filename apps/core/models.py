@@ -69,7 +69,10 @@ class SystemSettings(TenantOwnedModel):
     @classmethod
     def load(cls):
         tenant = get_current_tenant()
-        obj, _ = cls.objects.get_or_create(tenant_id=tenant.pk if tenant else 1)
+        obj, _ = cls.objects.get_or_create(
+            tenant_id=tenant.pk if tenant else 1,
+            defaults={'business_name': tenant.name if tenant else 'LOGIC ISP'},
+        )
         return obj
 
     def __str__(self):
@@ -82,11 +85,13 @@ class CustomerPortalConfiguration(TenantOwnedModel):
         COMPACT = 'COMPACT', 'Compact'
 
     draft_welcome_message = models.CharField(max_length=255, blank=True)
+    draft_business_name = models.CharField(max_length=150, blank=True, default='')
     draft_payment_instructions = models.TextField(max_length=1000, blank=True)
     draft_terms = models.TextField(max_length=3000, blank=True)
     draft_support_phone = models.CharField(max_length=20, blank=True)
     draft_support_email = models.EmailField(blank=True)
     draft_support_info = models.TextField(max_length=1000, blank=True)
+    draft_location = models.CharField(max_length=255, blank=True, default='')
     draft_primary_color = models.CharField(max_length=7, default='#0B5D58')
     draft_layout = models.CharField(
         max_length=8,
@@ -109,12 +114,14 @@ class CustomerPortalConfiguration(TenantOwnedModel):
 
     def publish(self):
         self.published_snapshot = {
+            'business_name': self.draft_business_name,
             'welcome_message': self.draft_welcome_message,
             'payment_instructions': self.draft_payment_instructions,
             'terms': self.draft_terms,
             'support_phone': self.draft_support_phone,
             'support_email': self.draft_support_email,
             'support_info': self.draft_support_info,
+            'location': self.draft_location,
             'primary_color': self.draft_primary_color,
             'layout': self.draft_layout,
             'logo_name': self.draft_logo.name if self.draft_logo else '',

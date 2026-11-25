@@ -14,35 +14,39 @@
     <nav aria-label="Primary navigation">
       <div class="sidebar-section">Overview</div>
       <a href="{% url 'core:dashboard' %}" class="{% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}">Dashboard</a>
-      {% if request.tenant_membership and request.tenant_membership.role.name == 'ADMIN' or request.tenant_membership and request.tenant_membership.role.name == 'SUPER_ADMIN' %}
+      {% if tenant_role == 'ADMIN' or tenant_role == 'SUPER_ADMIN' %}
       <a href="{% url 'core:platform_billing' %}" class="{% if request.resolver_match.url_name == 'platform_billing' %}active{% endif %}">Platform Subscription</a>
+      <a href="{% url 'core:team' %}" class="{% if request.resolver_match.url_name == 'team' or request.resolver_match.url_name == 'update_team_member' %}active{% endif %}">Team access</a>
       {% endif %}
       {% if tenant_features.SHAREHOLDERS %}
-      {% if request.user.staff_profile.role.name == 'SUPER_ADMIN' or request.user.staff_profile.role.name == 'SHAREHOLDER' %}
+      {% if tenant_role == 'SUPER_ADMIN' or tenant_role == 'SHAREHOLDER' %}
       <a href="{% url 'core:revenue_dashboard' %}" class="{% if request.resolver_match.url_name == 'revenue_dashboard' %}active{% endif %}">Revenue</a>
       {% if tenant_shareholder %}<a href="{% url 'core:my_transactions' %}" class="{% if request.resolver_match.url_name == 'my_transactions' %}active{% endif %}">My Transactions</a>{% endif %}
       {% endif %}
       {% endif %}
-      {% if request.user.staff_profile.role.name == 'SUPER_ADMIN' or tenant_features.SHAREHOLDERS and request.user.staff_profile.role.name == 'SHAREHOLDER' %}
+      {% if tenant_role == 'SUPER_ADMIN' or tenant_features.SHAREHOLDERS and tenant_role == 'SHAREHOLDER' %}
       <div class="sidebar-section">Support</div>
       <a href="{% url 'core:feedback_list' %}" class="{% if request.resolver_match.url_name == 'feedback_list' %}active{% endif %}">
         Customer Feedback
         {% if feedback_new_count %}<span class="sidebar-badge">{{ feedback_new_count }}</span>{% endif %}
       </a>
       {% endif %}
-      {% if tenant_features.SHAREHOLDERS and request.user.staff_profile.role.name == 'SUPER_ADMIN' %}
+      {% if tenant_features.SHAREHOLDERS and tenant_role == 'SUPER_ADMIN' %}
       <a href="{% url 'core:shareholder_activity' %}" class="{% if request.resolver_match.url_name == 'shareholder_activity' %}active{% endif %}">Shareholder Activity</a>
       {% endif %}
       <div class="sidebar-section">Customers &amp; billing</div>
       <a href="{% url 'core:payments' %}" class="{% if request.resolver_match.url_name == 'payments' %}active{% endif %}">Payments</a>
       <a href="{% url 'core:customer_list' %}" class="{% if request.resolver_match.url_name == 'customer_list' %}active{% endif %}">Customers</a>
-      {% if request.tenant_membership.role.name == 'SUPER_ADMIN' or request.tenant_membership.role.name == 'ADMIN' %}
+      {% if tenant_role == 'SUPER_ADMIN' or tenant_role == 'ADMIN' %}
       <a href="{% url 'core:tenant_payout_settings' %}" class="{% if request.resolver_match.url_name == 'tenant_payout_settings' %}active{% endif %}">Settlement Details</a>
       {% endif %}
-      <a href="{% url 'core:subscriptions' %}" class="{% if request.resolver_match.url_name == 'subscriptions' %}active{% endif %}">Subscriptions</a>
+      {% if tenant_role == 'SUPER_ADMIN' or tenant_role == 'ADMIN' %}
+<a href="{% url 'sms:home' %}" class="{% if request.resolver_match.namespace == 'sms' %}active{% endif %}">SMS</a>
+{% endif %}
+<a href="{% url 'core:subscriptions' %}" class="{% if request.resolver_match.url_name == 'subscriptions' %}active{% endif %}">Subscriptions</a>
       <div class="sidebar-section">Network operations</div>
       <a href="{% url 'core:connections' %}" class="{% if request.resolver_match.url_name == 'connections' %}active{% endif %}">Connections</a>
-      {% if request.user.staff_profile.role.name == 'SUPER_ADMIN' or request.user.staff_profile.role.name == 'ADMIN' %}
+      {% if tenant_role == 'SUPER_ADMIN' or tenant_role == 'ADMIN' %}
       <a href="{% url 'core:router_setup' %}" class="{% if request.resolver_match.url_name == 'router_setup' or request.resolver_match.url_name == 'rotate_router_agent_token' %}active{% endif %}">MikroTik Routers</a>
       <a href="{% url 'core:portal_builder' %}" class="{% if request.resolver_match.url_name == 'portal_builder' %}active{% endif %}">Customer Portal</a>
       {% endif %}
@@ -52,7 +56,7 @@
       <a href="{% url 'core:time_adjustments_log' %}" class="{% if request.resolver_match.url_name == 'time_adjustments_log' %}active{% endif %}">Time Adjustments Log</a>
       <a href="{% url 'core:vouchers' %}" class="{% if request.resolver_match.url_name == 'vouchers' %}active{% endif %}">Vouchers</a>
 
-      {% if request.user.staff_profile.role.name == 'SUPER_ADMIN' %}
+      {% if tenant_role == 'SUPER_ADMIN' and request.user.staff_profile.role.name == 'SUPER_ADMIN' %}
       <hr style="border-color:rgba(255,255,255,.12); margin:8px 16px;">
       <div style="padding:6px 16px; font-size:.7rem; letter-spacing:.04em; text-transform:uppercase; color:#8a8a8a;">Company</div>
       <a href="{% url 'core:finance' %}" class="{% if request.resolver_match.url_name == 'finance' %}active{% endif %}">Finance</a>
@@ -73,9 +77,6 @@
 
       <hr style="border-color:rgba(255,255,255,.12); margin:8px 16px;">
       <a href="{% url 'core:my_account' %}" class="{% if request.resolver_match.url_name == 'my_account' %}active{% endif %}">My Account</a>
-      {% if request.user.staff_profile.role.name == 'SUPER_ADMIN' %}
-      <a href="{{ request.scheme }}://{{ platform_admin_host }}/django-admin/" target="_blank" rel="noopener">Full Platform Admin ↗</a>
-      {% endif %}
       <a href="{% url 'core:logout' %}">Logout</a>
     </nav>
   </div>
@@ -214,6 +215,14 @@
   .stat-label { font-size: .8rem; line-height: 1.3; color: var(--color-text-muted); font-weight: 600; letter-spacing: .01em; }
   .stat-value { font-size: 1.65rem; font-weight: 700; line-height: 1.15; letter-spacing: -.01em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .stat-value small { font-size: .8rem; font-weight: 600; color: var(--color-text-muted); letter-spacing: 0; }
+  .stat-status { display: inline-flex; align-items: center; gap: 6px; position: relative; z-index: 3; color: var(--color-text-muted); font-size: .75rem; }
+  .stat-status-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--color-text-muted); }
+  .stat-status[data-state="connected"] .stat-status-dot { background: var(--status-success, #22a06b); }
+  .stat-status[data-state="unknown"] .stat-status-dot { background: var(--status-warning, #f59e0b); }
+  .stat-loading { display: none; position: relative; z-index: 3; color: var(--color-text-muted); font-size: .75rem; font-weight: 600; }
+  .stat-tile.is-loading { cursor: progress; }
+  .stat-tile.is-loading .stat-status { display: none; }
+  .stat-tile.is-loading .stat-loading { display: block; }
 
   .stat-tile[data-stat-label="Active Users"] { min-height: 138px; }
   .stat-tile[data-stat-label="Active Users"] .wifi-decoration {
@@ -227,12 +236,16 @@
   }
   .wifi-decoration circle { fill: currentColor; opacity: 0; transform: translateY(-20px); }
   .stat-tile[data-stat-label="Active Users"]:hover .wifi-small,
+  .stat-tile[data-stat-label="Active Users"].is-loading .wifi-small,
   .stat-tile[data-stat-label="Active Users"]:focus-visible .wifi-small { animation: signalDrop .22s ease-out forwards; }
   .stat-tile[data-stat-label="Active Users"]:hover .wifi-dot,
+  .stat-tile[data-stat-label="Active Users"].is-loading .wifi-dot,
   .stat-tile[data-stat-label="Active Users"]:focus-visible .wifi-dot { animation: signalDrop .22s ease-out .02s forwards; }
   .stat-tile[data-stat-label="Active Users"]:hover .wifi-medium,
+  .stat-tile[data-stat-label="Active Users"].is-loading .wifi-medium,
   .stat-tile[data-stat-label="Active Users"]:focus-visible .wifi-medium { animation: signalDrop .22s ease-out .12s forwards; }
   .stat-tile[data-stat-label="Active Users"]:hover .wifi-large,
+  .stat-tile[data-stat-label="Active Users"].is-loading .wifi-large,
   .stat-tile[data-stat-label="Active Users"]:focus-visible .wifi-large { animation: signalDrop .22s ease-out .24s forwards; }
   .rain-container {
     display: none; position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 1;
@@ -240,6 +253,7 @@
     background-size: 52px 18px;
   }
   .stat-tile[data-stat-label="Active Users"]:hover .rain-container,
+  .stat-tile[data-stat-label="Active Users"].is-loading .rain-container,
   .stat-tile[data-stat-label="Active Users"]:focus-visible .rain-container {
     display: block; opacity: .45; animation: rainFall .65s linear infinite;
   }

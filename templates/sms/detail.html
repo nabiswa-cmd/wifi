@@ -1,0 +1,24 @@
+{% extends "core/admin_base.html" %}
+{% block title %}SMS {{ message.pk }} &middot; {{ branding.business_name }}{% endblock %}
+{% block admin_title %}SMS message{% endblock %}
+{% block admin_content %}
+<p><a href="{% url 'sms:home' %}">&larr; Back to SMS</a></p>
+<div class="card">
+  <h2>{{ message.get_status_display }}</h2>
+  <p>Sent to: {{ message.get_audience_display }} &middot; {{ message.recipient_count }} recipient(s) &middot; {{ message.created_at|date:"d M Y H:i" }}{% if message.created_by %} &middot; by {{ message.created_by.get_username }}{% endif %}</p>
+  <p style="white-space:pre-wrap">{{ message.full_text }}</p>
+  {% if message.error %}<p><strong>Note:</strong> {{ message.error }}</p>{% endif %}
+  <p><small>"Accepted by provider" means the SMS provider took the message for delivery. It is not a guarantee the phone received it.</small></p>
+</div>
+<div class="card">
+  <table>
+    <thead><tr><th>Number</th><th>Status</th><th>Provider</th><th>Cost</th></tr></thead>
+    <tbody>
+    {% for r in recipients %}
+      <tr><td>{{ r.phone_number }}</td><td>{{ r.get_status_display }}</td><td>{{ r.provider_status|default:r.error }}</td><td>{{ r.cost }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if message.recipient_count > 500 %}<p><small>Showing the first 500 recipients.</small></p>{% endif %}
+</div>
+{% endblock %}

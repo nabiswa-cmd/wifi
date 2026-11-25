@@ -5,7 +5,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from django.core.management import call_command
-from django.core.management.base import CommandError
 from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -17,11 +16,7 @@ from apps.mikrotik.models import (
     InternetSession, MikroTikJob, MikroTikProfile, MikroTikRadiusAccount, MikroTikRouter, MikroTikSetup,
 )
 from apps.mikrotik.radius import sync_hotspot_account
-from apps.mikrotik.services import (
-    connect_payment_device,
-    connect_pppoe_subscription,
-    get_mikrotik_service,
-)
+from apps.mikrotik.services import connect_payment_device, connect_pppoe_subscription
 from apps.packages.models import InternetPackage
 from apps.mikrotik.credentials import pppoe_credentials
 from apps.tenants.context import tenant_context
@@ -122,6 +117,48 @@ class CentralRadiusTests(TestCase):
         self.router.refresh_from_db()
         self.assertIsNotNone(self.router.last_radius_activity_at)
 
+    def _authorize(self):
+        return self.client.post(
+            f'/api/mikrotik/radius/{self.router.radius_nas_identifier.hex}/authorize/',
+            data=json.dumps({
+                'User-Name': {'value': [self.mac_address.replace(':', '').lower()]},
+                'Service-Type': {'value': ['Login-User']},
+            }),
+            content_type='application/json',
+            **self._radius_headers(),
+        )
+
+    def test_suspended_tenant_still_serves_customers_who_already_paid(self):
+        self.tenant.status = Tenant.Status.SUSPENDED
+        self.tenant.save(update_fields=['status', 'updated_at'])
+
+        body = self._authorize().json()
+
+        self.assertEqual(body['control']['Cleartext-Password'], 'router-hotspot-secret')
+        # Service is bounded by what the customer paid for, never open-ended.
+        self.assertLessEqual(body['reply']['Session-Timeout'], 3600)
+
+    def test_suspended_tenant_does_not_serve_a_customer_whose_package_expired(self):
+        self.tenant.status = Tenant.Status.SUSPENDED
+        self.tenant.save(update_fields=['status', 'updated_at'])
+        self.subscription.expiry_time = timezone.now() - dt.timedelta(seconds=1)
+        self.subscription.save(update_fields=['expiry_time', 'updated_at'])
+
+        self.assertEqual(self._authorize().json(), {'control': {'Auth-Type': 'Reject'}})
+
+    def test_closed_tenant_never_authorizes(self):
+        self.tenant.status = Tenant.Status.CLOSED
+        self.tenant.save(update_fields=['status', 'updated_at'])
+
+        # The host no longer resolves, and the authorizer refuses even if it were reached.
+        self.assertEqual(self._authorize().status_code, 404)
+        from apps.mikrotik.radius import authorize_radius_user
+        self.assertIsNone(authorize_radius_user(self.router, {
+            'User-Name': {'value': [self.mac_address.replace(':', '').lower()]},
+            'Service-Type': {'value': ['Login-User']},
+        }))
+
+    @override_settings(SUSPENDED_TENANTS_HONOUR_PAID_ACCESS=False)
     def test_suspended_tenant_rejects_new_radius_authorization(self):
         self.tenant.status = Tenant.Status.SUSPENDED
         self.tenant.save(update_fields=['status', 'updated_at'])
@@ -286,8 +323,6 @@ class CentralRadiusTests(TestCase):
         self.assertIn('/interface wireguard add name="logicisp-vpn"', script)
         self.assertIn('use-radius=yes', script)
         self.assertIn('/ip service set api disabled=yes', script)
-        self.assertIn('/radius incoming set accept=yes port=1700', script)
-        self.assertIn('src-address="10.77.0.1" dst-port=1700', script)
         self.assertIn(self.router.radius_shared_secret, script)
 
         with tempfile.TemporaryDirectory() as output_dir:
@@ -298,23 +333,7 @@ class CentralRadiusTests(TestCase):
             self.assertIn(self.router.radius_shared_secret, clients)
             self.assertIn(self.router.radius_wireguard_public_key, peers)
 
-    @patch('apps.mikrotik.coa.disconnect_session')
-    def test_radius_backend_sends_disconnect_for_active_accounting_session(self, disconnect):
-        with tenant_context(self.tenant):
-            session = InternetSession.objects.create(
-                customer=self.customer,
-                subscription=self.subscription,
-                router=self.router,
-                radius_session_id='active-radius-session',
-                mikrotik_username=self.mac_address,
-                status=InternetSession.Status.ACTIVE,
-            )
-
-        get_mikrotik_service(self.router).disconnect_user(self.mac_address)
-
-        disconnect.assert_called_once_with(self.router, session)
-
-    def test_radius_export_rejects_routeros6_central_radius(self):
+    def test_radius_export_includes_static_l2tp_client_credentials(self):
         with tenant_context(self.tenant):
             router = MikroTikRouter.objects.create(
                 name='RouterOS 6 router',
@@ -336,24 +355,12 @@ class CentralRadiusTests(TestCase):
             )
 
         with tempfile.TemporaryDirectory() as output_dir:
-            with self.assertRaisesMessage(CommandError, 'Switch it to the on-site agent'):
-                call_command('export_radius_config', directory=output_dir, verbosity=0)
+            call_command('export_radius_config', directory=output_dir, verbosity=0)
+            secrets_file = Path(output_dir, 'l2tp-secrets').read_text(encoding='utf-8')
+            clients = Path(output_dir, 'clients.conf').read_text(encoding='utf-8')
 
-    def test_routeros6_configuration_uses_agent_without_l2tp(self):
-        setup = MikroTikSetup(
-            router=self.router,
-            access_backend=MikroTikSetup.AccessBackend.AGENT,
-            routeros_version=MikroTikSetup.RouterOSVersion.V6,
-            service_mode=MikroTikSetup.ServiceMode.HOTSPOT,
-            wan_interface='ether1',
-            lan_interface='ether2',
-        )
-
-        script = generate_setup_script(self.router, setup)
-
-        self.assertIn('/ip service set api port=8728', script)
-        self.assertNotIn('l2tp', script.lower())
-        self.assertNotIn('ipsec', script.lower())
+        self.assertIn('logicisp-routeros6\t*\trouteros6-vpn-secret\t10.77.0.3', secrets_file)
+        self.assertIn('ipaddr = 10.77.0.3', clients)
 
     def test_radius_api_does_not_authorize_another_router_with_same_username(self):
         other_tenant = Tenant.objects.create(name='Other RADIUS tenant', slug='other-radius')

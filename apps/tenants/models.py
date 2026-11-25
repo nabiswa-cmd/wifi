@@ -122,7 +122,7 @@ class TenantMembership(models.Model):
 
 class TenantSignupVerification(models.Model):
     email = models.EmailField(max_length=254, unique=True)
-    business_name = models.CharField(max_length=150)
+    business_name = models.CharField(max_length=150, blank=True, default='')
     owner_name = models.CharField(max_length=150)
     password_hash = models.CharField(max_length=128)
     otp_hash = models.CharField(max_length=128)

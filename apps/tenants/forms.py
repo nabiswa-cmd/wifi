@@ -11,12 +11,17 @@ class TenantBusinessNameForm(forms.Form):
     business_name = forms.CharField(
         max_length=150,
         label='Business or ISP name',
+        required=False,
         widget=forms.TextInput(attrs={'id': 'google-business-name'}),
     )
 
 
 class TenantSignupForm(forms.Form):
-    business_name = forms.CharField(max_length=150, label='Business or ISP name')
+    business_name = forms.CharField(
+        max_length=150,
+        label='Business or ISP name (optional; you can add it after sign-up)',
+        required=False,
+    )
     owner_name = forms.CharField(max_length=150, label='Your name')
     email = forms.EmailField(max_length=254)
     password = forms.CharField(

@@ -17,6 +17,7 @@ from apps.loyalty import services
 from apps.loyalty.models import LoyaltyConfig, LoyaltyReward, PointsLedger
 from apps.packages.models import InternetPackage
 from apps.platform.test_utils import login_as_platform_owner
+from apps.tenants.models import TenantMembership
 from apps.vouchers.models import Voucher
 
 PHONE = '254712345678'
@@ -406,18 +407,79 @@ class PageFlowTests(Base):
         self.assertNotContains(self.client.get('/'), 'My points')
 
 
+@override_settings(
+    ALLOWED_HOSTS=['logicisp.test', 'testserver'],
+    PLATFORM_BASE_DOMAIN='logicisp.test',
+    PLATFORM_DEFAULT_TENANT_SLUG='logic-isp',
+)
 class AdminOverviewTests(Base):
+    host = {'HTTP_HOST': 'logicisp.test'}
+
     def test_staff_see_overview_and_visitors_do_not(self):
         user = User.objects.create_user(username='boss', password='pw12345!')
         role, _ = Role.objects.get_or_create(name='SUPER_ADMIN')
         StaffProfile.objects.update_or_create(user=user, defaults={'role': role})
         self.give(40)
-        self.assertEqual(self.client.get(reverse('core:loyalty')).status_code, 302)
+        self.assertEqual(self.client.get(reverse('core:loyalty'), **self.host).status_code, 302)
         self.client.force_login(user)
-        resp = self.client.get(reverse('core:loyalty'))
+        resp = self.client.get(reverse('core:loyalty'), **self.host)
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, '1 Hour')
         self.assertEqual(resp.context['outstanding'], 40)
+
+    def test_tenant_admin_can_update_loyalty_settings_and_rewards(self):
+        user = User.objects.create_user(username='tenant-admin', password='pw12345!', is_staff_account=True)
+        role = Role.objects.get(name='ADMIN')
+        StaffProfile.objects.create(user=user, role=role)
+        TenantMembership.objects.create(tenant=self.day.tenant, user=user, role=role)
+        self.client.force_login(user)
+
+        config_response = self.client.post(reverse('core:loyalty'), {
+            'action': 'save_config',
+            'enabled': 'on',
+            'ksh_per_point': '20.00',
+            'max_rebate_percent': '12.00',
+            'expiry_days': '90',
+            'include_past_purchases': 'on',
+            'max_redemptions_per_30_days': '4',
+            'voucher_valid_days': '10',
+        }, **self.host)
+        self.assertEqual(config_response.status_code, 302)
+        self.config.refresh_from_db()
+        self.assertEqual(self.config.ksh_per_point, Decimal('20.00'))
+        self.assertEqual(self.config.max_rebate_percent, Decimal('12.00'))
+        self.assertTrue(self.config.include_past_purchases)
+
+        reward_response = self.client.post(reverse('core:loyalty'), {
+            'action': 'add_reward',
+            'package': self.day.pk,
+            'points_cost': '100',
+            'is_active': 'on',
+            'display_order': '1',
+        }, **self.host)
+        self.assertEqual(reward_response.status_code, 302)
+        reward = LoyaltyReward.objects.get(package=self.day)
+        self.assertEqual(reward.points_cost, 100)
+
+    def test_shareholder_can_view_loyalty_but_cannot_change_it(self):
+        user = User.objects.create_user(username='tenant-shareholder', password='pw12345!', is_staff_account=True)
+        role = Role.objects.get(name='SHAREHOLDER')
+        StaffProfile.objects.create(user=user, role=role)
+        TenantMembership.objects.create(tenant=self.day.tenant, user=user, role=role)
+        self.client.force_login(user)
+
+        response = self.client.get(reverse('core:loyalty'), **self.host)
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context['can_edit'])
+        self.assertNotContains(response, 'Django admin')
+        self.assertEqual(
+            self.client.post(
+                reverse('core:loyalty'),
+                {'action': 'save_config', 'enabled': 'on'},
+                **self.host,
+            ).status_code,
+            403,
+        )
 
 
 class PastPurchaseTests(Base):

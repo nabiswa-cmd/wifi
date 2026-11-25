@@ -18,12 +18,14 @@ class CustomerPortalConfigurationForm(forms.ModelForm):
     class Meta:
         model = CustomerPortalConfiguration
         fields = (
+            'draft_business_name',
             'draft_welcome_message',
             'draft_payment_instructions',
             'draft_terms',
             'draft_support_phone',
             'draft_support_email',
             'draft_support_info',
+            'draft_location',
             'draft_primary_color',
             'draft_layout',
             'draft_logo',
@@ -33,8 +35,13 @@ class CustomerPortalConfigurationForm(forms.ModelForm):
             'draft_terms': forms.Textarea(attrs={'rows': 4}),
             'draft_support_info': forms.Textarea(attrs={'rows': 3}),
         }
+        labels = {
+            'draft_business_name': 'Business or ISP name',
+            'draft_location': 'Business location',
+        }
         help_texts = {
             'draft_logo': 'PNG, JPEG, or WEBP; maximum 2 MB. Images are re-encoded to remove metadata.',
+            'draft_business_name': 'Shown on your tenant portal and footer. You can update it later.',
         }
 
     def clean_draft_primary_color(self):

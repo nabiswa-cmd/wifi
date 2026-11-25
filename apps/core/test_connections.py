@@ -1,7 +1,7 @@
 """Connect / disconnect from the admin portal, and the "paid, not connected" badge."""
 import datetime as dt
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -23,8 +23,14 @@ def _staff(username, role):
     return user
 
 
+@override_settings(
+    ALLOWED_HOSTS=['logicisp.test', 'testserver'],
+    PLATFORM_BASE_DOMAIN='logicisp.test',
+    PLATFORM_DEFAULT_TENANT_SLUG='logic-isp',
+)
 class Base(TestCase):
     def setUp(self):
+        self.client.defaults['HTTP_HOST'] = 'logicisp.test'
         SystemSettings.objects.update_or_create(pk=1, defaults={})
         self.admin = _staff('boss', 'SUPER_ADMIN')
         self.sh = _staff('sh', 'SHAREHOLDER')
@@ -73,6 +79,19 @@ class BadgeAndFilterTests(Base):
         self.assertContains(resp, 'aria-label="Primary navigation"')
         self.assertContains(resp, 'Customers &amp; billing')
         self.assertContains(resp, 'prefers-reduced-motion: reduce')
+
+    def test_active_users_tile_uses_live_online_count_and_endpoint(self):
+        self.paid('Online Nina', '254700000001', online=True)
+        self.client.force_login(self.admin)
+
+        dashboard_response = self.client.get(reverse('core:dashboard'))
+        self.assertEqual(dashboard_response.context['active_users'], 1)
+        self.assertContains(dashboard_response, 'id="activeUsersCount">1</span>')
+        self.assertContains(dashboard_response, 'Connected')
+        self.assertNotContains(dashboard_response, 'Online Users')
+
+        live_response = self.client.get(reverse('core:live_usage'))
+        self.assertEqual(live_response.json()['online_users'], 1)
 
     def test_dashboard_shows_router_health_recent_activity_and_trial_countdown(self):
         subscription = self.paid('Nina', '254700000001', minutes_ago=0)

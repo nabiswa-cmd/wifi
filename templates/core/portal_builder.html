@@ -4,8 +4,8 @@
 {% block admin_content %}
 <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));">
   <section class="card">
-    <h2>Portal draft</h2>
-    <p>Save drafts without changing what customers see. Publish only after reviewing the preview.</p>
+    <h2>Portal and business details</h2>
+    <p>Save drafts without changing what customers see. Publishing updates this tenant's customer portal, business name, and footer contact details only.</p>
     <form method="post" enctype="multipart/form-data">
       {% csrf_token %}
       {{ form.as_p }}
@@ -19,7 +19,7 @@
       {% if configuration.draft_logo %}
         <img src="{{ configuration.draft_logo.url }}" alt="" style="width:64px;height:64px;object-fit:contain;">
       {% endif %}
-      <h3>{{ branding.business_name }}</h3>
+      <h3>{{ configuration.draft_business_name|default:branding.business_name }}</h3>
       <p>{{ configuration.draft_welcome_message|default:branding.portal_message }}</p>
       {% if configuration.draft_payment_instructions %}<p>{{ configuration.draft_payment_instructions|linebreaksbr }}</p>{% endif %}
       {% if configuration.draft_terms %}<details><summary>Terms of service</summary><p>{{ configuration.draft_terms|linebreaksbr }}</p></details>{% endif %}
@@ -27,6 +27,7 @@
         <p>{{ configuration.draft_support_phone }} {{ configuration.draft_support_email }}</p>
         <p>{{ configuration.draft_support_info|linebreaksbr }}</p>
       {% endif %}
+      {% if configuration.draft_location %}<p>{{ configuration.draft_location }}</p>{% endif %}
       <p>Primary color: <code>{{ configuration.draft_primary_color }}</code></p>
       <p>Layout: {{ configuration.get_draft_layout_display }}</p>
     </div>

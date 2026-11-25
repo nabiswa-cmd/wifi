@@ -44,8 +44,7 @@
 <div class="tile-grid">
   {% include "core/_stat_tile.html" with icon="bi-people-fill" tone="blue" label="Total Customers" value=total_customers href=tile_links.customers_all %}
   {% include "core/_stat_tile.html" with icon="bi-person-check-fill" tone="teal" label="Active Customers" value=active_customers href=tile_links.customers_active %}
-  {% include "core/_stat_tile.html" with icon="bi-wifi" tone="green" label="Active Users" value=active_users href=tile_links.customers_subscribed %}
-  {% include "core/_stat_tile.html" with icon="bi-broadcast" tone="purple" label="Online Users" value=online_users href=tile_links.customers_online %}
+  {% include "core/_stat_tile.html" with icon="bi-wifi" tone="green" label="Active Users" value=active_users href=tile_links.customers_online %}
   {% include "core/_stat_tile.html" with icon="bi-person-x-fill" tone="red" label="Expired Customers" value=expired_customers href=tile_links.customers_expired %}
   {% include "core/_stat_tile.html" with icon="bi-clock-history" tone="amber" label="Lapsed Customers" value=lapsed_customers href=tile_links.customers_lapsed %}
   {% include "core/_stat_tile.html" with icon="bi-wifi-off" tone="red" label="Paid, not connected" value=unconnected_paid href=tile_links.connections_unconnected %}
@@ -201,9 +200,28 @@
     const panel = document.getElementById('live-usage');
     const rows = document.getElementById('live-usage-rows');
     const status = document.getElementById('live-usage-status');
+    const activeCount = document.getElementById('activeUsersCount');
+    const activeStatus = document.getElementById('activeUsersStatus');
+    const activeStatusText = document.getElementById('activeUsersStatusText');
     const sessions = new Map();
     let pollTimer = null;
     let reconnectTimer = null;
+
+    const updateActiveUsers = (count) => {
+      if (!Number.isSafeInteger(count) || count < 0) {
+        activeStatus.dataset.state = 'unknown';
+        activeStatusText.textContent = 'Status unavailable';
+        return;
+      }
+      activeCount.textContent = String(count);
+      activeStatus.dataset.state = count ? 'connected' : 'idle';
+      activeStatusText.textContent = count ? 'Connected' : 'No users online';
+    };
+
+    const markActiveUsersUnavailable = () => {
+      activeStatus.dataset.state = 'unknown';
+      activeStatusText.textContent = 'Status unavailable';
+    };
 
     const formatRate = (bps) => {
       if (bps >= 1000000) return `${(bps / 1000000).toFixed(1)} Mbps`;
@@ -255,9 +273,20 @@
       });
       if (!response.ok) throw new Error(`Usage snapshot failed (${response.status}).`);
       const data = await response.json();
+      updateActiveUsers(data.online_users);
       sessions.clear();
       for (const session of data.sessions) receive(session);
       render();
+    };
+
+    const refreshActiveUsers = async () => {
+      const response = await fetch(panel.dataset.snapshotUrl, {
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) throw new Error(`Active-user refresh failed (${response.status}).`);
+      const data = await response.json();
+      updateActiveUsers(data.online_users);
     };
 
     const startPolling = () => {
@@ -296,8 +325,23 @@
       });
     };
 
-    snapshot().catch((error) => { status.textContent = error.message; });
+    snapshot().catch((error) => {
+      status.textContent = error.message;
+      markActiveUsersUnavailable();
+    });
+    window.setInterval(() => {
+      refreshActiveUsers().catch(markActiveUsersUnavailable);
+    }, 15000);
     connect();
   })();
+
+  const activeUsersTile = document.querySelector('.stat-tile[data-stat-label="Active Users"]');
+  if (activeUsersTile) {
+    activeUsersTile.addEventListener('click', (event) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      activeUsersTile.classList.add('is-loading');
+      activeUsersTile.setAttribute('aria-busy', 'true');
+    });
+  }
 </script>
 {% endblock %}

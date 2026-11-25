@@ -62,6 +62,7 @@ INSTALLED_APPS = [
     'apps.mikrotik',
     'apps.vouchers',
     'apps.loyalty',
+    'apps.sms',
 ]
 
 AUTH_USER_MODEL = 'accounts.User'
@@ -279,6 +280,7 @@ MIKROTIK_VPN_ENDPOINT = config('MIKROTIK_VPN_ENDPOINT', default='')
 MIKROTIK_VPN_SUBNET = config('MIKROTIK_VPN_SUBNET', default='10.77.0.0/16')
 MIKROTIK_WIREGUARD_PUBLIC_KEY = config('MIKROTIK_WIREGUARD_PUBLIC_KEY', default='')
 MIKROTIK_WIREGUARD_PORT = config('MIKROTIK_WIREGUARD_PORT', default=51820, cast=int)
+MIKROTIK_V6_IPSEC_SECRET = config('MIKROTIK_V6_IPSEC_SECRET', default='')
 
 LOGIN_URL = '/admin-portal/login/'
 SESSION_COOKIE_DOMAIN = config(
@@ -330,3 +332,19 @@ if not DEBUG:
         'CSRF_COOKIE_SECURE': CSRF_COOKIE_SECURE,
         'REDIS_URL': REDIS_URL,
     })
+
+
+# --- Tenant SMS (Africa's Talking). One platform-wide account; tenants send to their own customers. ---
+# Leave AT_* blank to switch SMS off: the SMS page then says it is not set up and nothing is sent.
+SMS_PROVIDER = config('SMS_PROVIDER', default='africastalking')
+AT_USERNAME = config('AT_USERNAME', default='')
+AT_API_KEY = config('AT_API_KEY', default='')
+AT_SENDER_ID = config('AT_SENDER_ID', default='')
+AT_ENV = config('AT_ENV', default='sandbox')   # use 'production' only after sandbox testing
+SMS_DAILY_LIMIT_PER_TENANT = config('SMS_DAILY_LIMIT_PER_TENANT', default=2000, cast=int)
+SMS_MAX_RECIPIENTS_PER_MESSAGE = config('SMS_MAX_RECIPIENTS_PER_MESSAGE', default=1000, cast=int)
+
+# When a tenant is suspended its customer portal is switched off (no purchases, no renewals),
+# but customers who already paid keep service until their own package expires.
+# Set to False to cut every customer off immediately instead.
+SUSPENDED_TENANTS_HONOUR_PAID_ACCESS = config('SUSPENDED_TENANTS_HONOUR_PAID_ACCESS', default=True, cast=bool)

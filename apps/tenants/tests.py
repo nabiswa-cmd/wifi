@@ -64,6 +64,20 @@ class TenantMembershipTests(TestCase):
         with tenant_context(another_tenant):
             self.assertEqual(staff_role_name(self.user), Role.RoleName.OPERATOR)
 
+    def test_inactive_membership_does_not_fall_back_to_global_staff_role(self):
+        self.user.is_staff_account = True
+        self.user.save(update_fields=['is_staff_account'])
+        StaffProfile.objects.create(user=self.user, role=self.role)
+        TenantMembership.objects.create(
+            tenant=self.tenant,
+            user=self.user,
+            role=self.role,
+            is_active=False,
+        )
+
+        with tenant_context(self.tenant):
+            self.assertIsNone(staff_role_name(self.user))
+
     def test_scoped_manager_filters_reads_and_assigns_new_records(self):
         other_tenant = Tenant.objects.create(name='Other ISP', slug='other-isp')
         with tenant_context(self.tenant):
@@ -371,17 +385,19 @@ class TenantSignupTests(TestCase):
         self.assertContains(response, 'Create a tenant account')
         self.assertContains(response, 'handleGoogleOneTapLogin')
 
-    def _email_signup(self, email='owner@example.test'):
+    def _email_signup(self, email='owner@example.test', business_name='New Example ISP'):
+        form_data = {
+            'owner_name': 'Example Owner',
+            'email': email,
+            'password': 'Strong-test-password-9!',
+            'password_confirmation': 'Strong-test-password-9!',
+            'action': 'email',
+        }
+        if business_name is not None:
+            form_data['business_name'] = business_name
         response = self.client.post(
             reverse('tenants:signup'),
-            {
-                'business_name': 'New Example ISP',
-                'owner_name': 'Example Owner',
-                'email': email,
-                'password': 'Strong-test-password-9!',
-                'password_confirmation': 'Strong-test-password-9!',
-                'action': 'email',
-            },
+            form_data,
             **self.host,
         )
         return response
@@ -434,6 +450,28 @@ class TenantSignupTests(TestCase):
         self.assertIn('Welcome to LOGIC ISP', mail.outbox[1].subject)
         self.assertIn('new-example-isp.logicisp.test/admin-portal/', mail.outbox[1].body)
         self.assertEqual(response.cookies['sessionid']['domain'], '.logicisp.test')
+
+    def test_business_name_can_be_omitted_at_signup(self):
+        response = self._email_signup(
+            email='unnamed-owner@example.test',
+            business_name='',
+        )
+        self.assertRedirects(
+            response,
+            reverse('tenants:signup_verify'),
+            fetch_redirect_response=False,
+        )
+
+        response = self.client.post(
+            reverse('tenants:signup_verify'),
+            {'action': 'verify', 'code': self._latest_otp()},
+            **self.host,
+        )
+
+        tenant = Tenant.objects.get(primary_domain__startswith='isp-')
+        self.assertEqual(tenant.name, 'My ISP')
+        self.assertTrue(tenant.slug.startswith('isp-'))
+        self.assertEqual(response.status_code, 302)
 
     def test_owner_can_sign_in_with_verified_email_on_their_tenant_host(self):
         self._email_signup()

@@ -7,7 +7,16 @@ without it the tile is not clickable).
   <span class="stat-icon"><i class="bi {{ icon }}" aria-hidden="true"></i></span>
   <span class="stat-body">
     <span class="stat-label">{{ label }}</span>
-    <span class="stat-value">{% if prefix %}<small>{{ prefix }}</small> {% endif %}{{ value }}</span>
+      {% if label == "Active Users" %}
+      <span class="stat-value" id="activeUsersCount">{{ value }}</span>
+      <span class="stat-status" id="activeUsersStatus" role="status" data-state="{% if value %}connected{% else %}idle{% endif %}">
+        <span class="stat-status-dot" aria-hidden="true"></span>
+        <span id="activeUsersStatusText">{% if value %}Connected{% else %}No users online{% endif %}</span>
+      </span>
+      <span class="stat-loading" aria-live="polite">Opening online users…</span>
+      {% else %}
+      <span class="stat-value">{% if prefix %}<small>{{ prefix }}</small> {% endif %}{{ value }}</span>
+      {% endif %}
   </span>
   {% if label == "Active Users" %}
   <span class="wifi-decoration" aria-hidden="true">

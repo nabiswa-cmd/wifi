@@ -74,16 +74,18 @@ def tenant_shareholder(request):
 
 def tenant_features(request):
     if getattr(request, 'is_platform_host', False):
-        return {'tenant_features': {}}
+        return {'tenant_features': {}, 'tenant_role': None}
     tenant = getattr(request, 'tenant', None)
     if tenant is None:
         return {
             'tenant_features': {},
             'platform_admin_host': settings.PLATFORM_ADMIN_HOST,
+            'tenant_role': None,
         }
     from apps.platform.flags import tenant_feature_states
 
     return {
         'tenant_features': tenant_feature_states(tenant),
         'platform_admin_host': settings.PLATFORM_ADMIN_HOST,
+        'tenant_role': staff_role_name(getattr(request, 'user', None), tenant),
     }

@@ -13,6 +13,13 @@ shareholders_enabled = feature_required('SHAREHOLDERS')
 
 urlpatterns = [
     path('login/', views.admin_login, name='admin_login'),
+    path('team/', views.team_management, name='team'),
+    path('team/<int:membership_id>/update/', views.update_team_member, name='update_team_member'),
+    path(
+        'team/set-password/<uidb64>/<token>/',
+        views.staff_set_password,
+        name='staff_set_password',
+    ),
     path('revenue/login/', shareholders_enabled(views.shareholder_login), name='shareholder_login'),
     path('logout/', views.logout_view, name='logout'),
     path('', views.dashboard, name='dashboard'),

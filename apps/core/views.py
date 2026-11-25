@@ -22,6 +22,15 @@ from apps.core.rate_limits import is_rate_limited
 
 def admin_login(request):
     """Staff login for the branded dashboard (Section 34)."""
+    if not getattr(request, 'tenant', None):
+        return render(request, 'core/login.html', {
+            'error': 'Open your business portal to sign in.',
+            'google_oauth_enabled': bool(
+                settings.GOOGLE_OAUTH_CLIENT_ID and settings.GOOGLE_OAUTH_CLIENT_SECRET
+            ),
+            'google_client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
+        }, status=403)
+
     if request.method == 'POST':
         identifier = request.POST.get('username', '').strip()
         ip_limited = is_rate_limited(request, 'tenant-login-ip', 60, 900)
@@ -55,11 +64,21 @@ def admin_login(request):
         if user is not None and user.is_staff_account:
             from apps.tenants.models import Tenant, TenantMembership
 
+            membership = TenantMembership.objects.filter(
+                tenant=request.tenant,
+                user=user,
+            ).first()
+            if membership and not membership.is_active:
+                return render(request, 'core/login.html', {
+                    'error': 'Your access to this business has been disabled.',
+                    'google_oauth_enabled': bool(
+                        settings.GOOGLE_OAUTH_CLIENT_ID and settings.GOOGLE_OAUTH_CLIENT_SECRET
+                    ),
+                    'google_client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
+                }, status=403)
             if (
-                Tenant.objects.exclude(status=Tenant.Status.CLOSED).count() > 1
-                and not TenantMembership.objects.filter(
-                    tenant=request.tenant, user=user, is_active=True,
-                ).exists()
+                not membership
+                and Tenant.objects.exclude(status=Tenant.Status.CLOSED).count() > 1
             ):
                 return render(request, 'core/login.html', {
                     'error': 'This account does not have access to this tenant portal.',
@@ -96,6 +115,10 @@ def _staff_role_name(user):
 
 def _is_main_admin(user):
     return _staff_role_name(user) == 'SUPER_ADMIN'
+
+
+def _is_tenant_admin(user):
+    return _staff_role_name(user) in ('ADMIN', 'SUPER_ADMIN')
 
 
 def _can_view_revenue_dashboard(user):
@@ -212,6 +235,7 @@ def dashboard(request):
         ).total_seconds()
         trial_hours_remaining = max(0, int((seconds_remaining + 3599) // 3600))
 
+    online_user_count = insights.count('online')
     context = {
         'greeting': greeting,
         'display_name': display_name,
@@ -223,7 +247,7 @@ def dashboard(request):
         # Customers page uses for its list, so a tile's number always equals
         # the number of rows you see after clicking it.
         'expired_customers': insights.count('expired'),
-        'online_users': insights.count('online'),
+        'online_users': online_user_count,
         'lapsed_customers': insights.count('lapsed'),
         'unconnected_paid': conn.count('unconnected'),
         'todays_revenue': revenue_today,
@@ -233,7 +257,7 @@ def dashboard(request):
             status__in=[Payment.Status.FAILED, Payment.Status.CANCELLED, Payment.Status.TIMEOUT]
         ).count(),
         'pending_payments': payments_today.filter(status=Payment.Status.PENDING).count(),
-        'active_users': insights.count('subscribed'),
+        'active_users': online_user_count,
         'todays_sessions': InternetSession.objects.filter(login_time__date=today).count(),
         'router_health': router_health,
         'routers_online': sum(item['connected'] for item in router_health),
@@ -283,8 +307,13 @@ def live_usage_snapshot(request):
         router__is_active=True,
         last_usage_at__gte=cutoff,
     ).select_related('router').order_by('-last_usage_at')[:100]
+    online_users = InternetSession.objects.filter(
+        tenant=request.tenant,
+        status=InternetSession.Status.ACTIVE,
+    ).values('customer_id').distinct().count()
 
     return JsonResponse({
+        'online_users': online_users,
         'sessions': [
             {
                 'id': session.pk,
@@ -1946,14 +1975,68 @@ MAX_PACKAGE_PRICE = Decimal('100000')
 
 @login_required(login_url='core:admin_login')
 def package_management(request):
-    """Every staff account and shareholder can see the packages; only the Main Admin can change a price."""
+    """Every staff account can view packages; tenant admins manage package/router mappings."""
     from apps.packages.models import InternetPackage
+    from apps.packages.forms import InternetPackageForm, MikroTikProfileForm
 
     if _staff_role_name(request.user) is None:
         return HttpResponse('Forbidden.', status=403)
+    can_manage_packages = _is_tenant_admin(request.user)
+    package_form = InternetPackageForm(tenant=request.tenant)
+    profile_form = MikroTikProfileForm(tenant=request.tenant)
+    if request.method == 'POST':
+        if not can_manage_packages:
+            return HttpResponse('Forbidden.', status=403)
+        action = request.POST.get('action')
+        if action == 'add_profile':
+            profile_form = MikroTikProfileForm(request.POST, tenant=request.tenant)
+            if profile_form.is_valid():
+                profile = profile_form.save()
+                from apps.core.audit import log_action
+                log_action(
+                    request.user,
+                    'MIKROTIK_PROFILE_REGISTERED',
+                    profile,
+                    new_value={
+                        'router': profile.router.name,
+                        'service_type': profile.service_type,
+                        'profile_name': profile.profile_name,
+                    },
+                    ip_address=request.META.get('REMOTE_ADDR'),
+                )
+                messages.success(request, f'Router profile "{profile.profile_name}" registered.')
+                return redirect('core:packages')
+        elif action == 'add_package':
+            package_form = InternetPackageForm(request.POST, tenant=request.tenant)
+            if package_form.is_valid():
+                package = package_form.save()
+                from apps.core.audit import log_action
+                log_action(
+                    request.user,
+                    'PACKAGE_CREATED',
+                    package,
+                    new_value={
+                        'name': package.name,
+                        'price': str(package.price),
+                        'duration': package.duration,
+                        'duration_unit': package.duration_unit,
+                        'router_profile': (
+                            package.mikrotik_profile.profile_name
+                            if package.mikrotik_profile_id else None
+                        ),
+                    },
+                    ip_address=request.META.get('REMOTE_ADDR'),
+                )
+                messages.success(request, f'Package "{package.name}" was added.')
+                return redirect('core:packages')
+        else:
+            return HttpResponse('Unsupported package action.', status=400)
     return render(request, 'core/packages.html', {
         'packages': InternetPackage.objects.order_by('display_order', 'price'),
-        'can_edit_price': _is_main_admin(request.user),
+        'can_edit_price': can_manage_packages,
+        'can_manage_packages': can_manage_packages,
+        'package_form': package_form,
+        'profile_form': profile_form,
     })
 
 
@@ -1970,7 +2053,7 @@ def update_package_price(request, package_id):
     from apps.core.audit import log_action
     from apps.packages.models import InternetPackage
 
-    if not _is_main_admin(request.user):
+    if not _is_tenant_admin(request.user):
         return HttpResponse('Forbidden.', status=403)
 
     raw = (request.POST.get('price') or '').strip()
@@ -1999,6 +2082,258 @@ def update_package_price(request, package_id):
         )
     messages.success(request, f'{package.name} price changed from {old_price:,.2f} to {price:,.2f}.')
     return redirect('core:packages')
+
+
+def _tenant_admin_role_names(user):
+    role = _staff_role_name(user)
+    if role == 'SUPER_ADMIN':
+        return ('SUPER_ADMIN', 'ADMIN', 'OPERATOR', 'SUPPORT', 'FINANCE')
+    if role == 'ADMIN':
+        return ('ADMIN', 'OPERATOR', 'SUPPORT', 'FINANCE')
+    return ()
+
+
+@login_required(login_url='core:admin_login')
+def team_management(request):
+    import smtplib
+    import uuid
+
+    from django.conf import settings
+    from django.contrib.auth.tokens import default_token_generator
+    from django.core.mail import send_mail
+    from django.db import transaction
+    from django.utils.encoding import force_bytes
+    from django.utils.http import urlsafe_base64_encode
+    from apps.accounts.models import StaffProfile, User
+    from apps.tenants.models import TenantMembership
+    from apps.tenants.team_forms import TenantStaffInviteForm
+
+    allowed_role_names = _tenant_admin_role_names(request.user)
+    if not allowed_role_names:
+        return HttpResponseForbidden('Only tenant admins can manage team access.')
+
+    form = TenantStaffInviteForm(
+        request.POST or None,
+        tenant=request.tenant,
+        allowed_role_names=allowed_role_names,
+    )
+    if request.method == 'POST':
+        if form.is_valid():
+            email = form.cleaned_data['email']
+            with transaction.atomic():
+                user = User._base_manager.filter(email__iexact=email).first()
+                invite_url = ''
+                if user is None:
+                    user = User.objects.create_user(
+                        username=f'tenant-staff-{uuid.uuid4().hex}',
+                        email=email,
+                        first_name=form.cleaned_data['first_name'],
+                        last_name=form.cleaned_data['last_name'],
+                        is_staff_account=True,
+                    )
+                    invite_uid = urlsafe_base64_encode(force_bytes(user.pk))
+                    invite_token = default_token_generator.make_token(user)
+                    invite_url = request.build_absolute_uri(reverse(
+                        'core:staff_set_password',
+                        kwargs={'uidb64': invite_uid, 'token': invite_token},
+                    ))
+                elif not user.is_staff_account:
+                    user.is_staff_account = True
+                    user.save(update_fields=['is_staff_account'])
+
+                profile, created = StaffProfile.objects.get_or_create(
+                    user=user,
+                    defaults={'role': form.cleaned_data['role']},
+                )
+                if not created and not profile.is_active_staff:
+                    form.add_error(
+                        'email',
+                        'This account has staff access disabled. Ask the platform owner for help.',
+                    )
+                else:
+                    TenantMembership.objects.create(
+                        tenant=request.tenant,
+                        user=user,
+                        role=form.cleaned_data['role'],
+                        is_active=True,
+                    )
+
+            if form.errors:
+                return render(request, 'core/team_management.html', {
+                    'form': form,
+                    'members': _tenant_team_members(request.tenant, allowed_role_names),
+                })
+
+            if invite_url:
+                email_body = (
+                    f'You have been invited to manage {request.tenant.name} on LOGIC ISP.\n\n'
+                    f'Set your password using this one-time link:\n{invite_url}\n\n'
+                    'If you were not expecting this invitation, you can ignore this email.'
+                )
+            else:
+                email_body = (
+                    f'You have been given staff access to {request.tenant.name} on LOGIC ISP. '
+                    'Sign in using your existing account at the tenant portal.'
+                )
+            try:
+                sent = send_mail(
+                    f'Access to {request.tenant.name}',
+                    email_body,
+                    settings.DEFAULT_FROM_EMAIL,
+                    [email],
+                    fail_silently=False,
+                )
+            except (OSError, smtplib.SMTPException):
+                sent = 0
+            if sent:
+                messages.success(request, f'{email} was added to the team and emailed.')
+            else:
+                messages.warning(
+                    request,
+                    f'{email} was added, but the invitation email could not be sent. '
+                    'Check the email service configuration.',
+                )
+            return redirect('core:team')
+        return render(request, 'core/team_management.html', {
+            'form': form,
+            'members': _tenant_team_members(request.tenant, allowed_role_names),
+        }, status=400)
+
+    return render(request, 'core/team_management.html', {
+        'form': form,
+        'members': _tenant_team_members(request.tenant, allowed_role_names),
+    })
+
+
+def _tenant_team_members(tenant, allowed_role_names):
+    from apps.tenants.models import TenantMembership
+    from apps.tenants.team_forms import TenantMembershipForm
+
+    members = list(
+        TenantMembership.objects.filter(
+            tenant=tenant,
+            role__name__in=allowed_role_names,
+        )
+        .select_related('user', 'role')
+        .order_by('role__name', 'user__email', 'user__username')
+    )
+    for member in members:
+        member.update_form = TenantMembershipForm(
+            instance=member,
+            allowed_role_names=allowed_role_names,
+        )
+    return members
+
+
+@login_required(login_url='core:admin_login')
+@require_POST
+def update_team_member(request, membership_id):
+    from apps.tenants.models import TenantMembership
+    from apps.tenants.team_forms import TenantMembershipForm
+
+    allowed_role_names = _tenant_admin_role_names(request.user)
+    if not allowed_role_names:
+        return HttpResponseForbidden('Only tenant admins can manage team access.')
+
+    membership = get_object_or_404(
+        TenantMembership.objects.select_related('role', 'user').filter(
+            tenant=request.tenant,
+            role__name__in=allowed_role_names,
+        ),
+        pk=membership_id,
+    )
+    form = TenantMembershipForm(
+        request.POST,
+        instance=membership,
+        allowed_role_names=allowed_role_names,
+    )
+    if form.is_valid():
+        active = form.cleaned_data['is_active']
+        role = form.cleaned_data['role']
+        admin_roles = ('ADMIN', 'SUPER_ADMIN')
+        if membership.user_id == request.user.pk and not active:
+            form.add_error('is_active', 'You cannot deactivate your own tenant access.')
+        elif (
+            not TenantMembership.objects.filter(
+                tenant=request.tenant,
+                is_active=True,
+                role__name__in=admin_roles,
+            ).exclude(pk=membership.pk).exists()
+            and not (active and role.name in admin_roles)
+        ):
+            form.add_error(
+                'is_active',
+                'A tenant must keep at least one active admin.',
+            )
+
+    if form.is_valid():
+        form.save()
+        messages.success(request, f'{membership.user} team access was updated.')
+    else:
+        for field_errors in form.errors.values():
+            for error in field_errors:
+                messages.error(request, error)
+    return redirect('core:team')
+
+
+def staff_set_password(request, uidb64, token):
+    from django.contrib.auth import authenticate
+    from django.contrib.auth.forms import SetPasswordForm
+    from django.contrib.auth.tokens import default_token_generator
+    from django.utils.encoding import force_str
+    from django.utils.http import urlsafe_base64_decode
+    from apps.accounts.models import StaffProfile, User
+    from apps.tenants.models import TenantMembership
+
+    try:
+        user_id = force_str(urlsafe_base64_decode(uidb64))
+        user = User._base_manager.get(pk=user_id)
+    except (TypeError, ValueError, OverflowError, User.DoesNotExist):
+        user = None
+
+    membership = None
+    if user is not None:
+        membership = TenantMembership.objects.filter(
+            tenant=request.tenant,
+            user=user,
+            is_active=True,
+        ).select_related('role').first()
+    profile = StaffProfile.objects.filter(user=user).first() if user else None
+    valid_invitation = bool(
+        user
+        and user.is_active
+        and user.is_staff_account
+        and membership
+        and profile
+        and profile.is_active_staff
+        and default_token_generator.check_token(user, token)
+    )
+    if not valid_invitation:
+        return render(
+            request,
+            'core/staff_set_password.html',
+            {'invalid_invitation': True},
+            status=400,
+        )
+
+    form = SetPasswordForm(user, request.POST or None)
+    if request.method == 'POST' and form.is_valid():
+        form.save()
+        authenticated_user = authenticate(
+            request,
+            username=user.get_username(),
+            password=form.cleaned_data['new_password1'],
+        )
+        if authenticated_user is not None:
+            login(request, authenticated_user)
+            return redirect('core:dashboard')
+        messages.success(request, 'Password saved. Sign in to continue.')
+        return redirect('core:admin_login')
+
+    return render(request, 'core/staff_set_password.html', {
+        'form': form,
+        'invalid_invitation': False,
+    }, status=400 if request.method == 'POST' and form.errors else 200)
 
 
 # ---------------------------------------------------------------------------
@@ -2140,12 +2475,13 @@ def connection_disconnect(request, subscription_id):
 
 
 # ---------------------------------------------------------------------------
-# Loyalty programme overview (read-only; rules are edited in Django admin)
+# Loyalty programme controls and performance overview
 # ---------------------------------------------------------------------------
 @login_required(login_url='core:admin_login')
 def loyalty_overview(request):
     from datetime import timedelta
     from django.db.models import Sum
+    from apps.loyalty.forms import LoyaltyConfigForm, LoyaltyRewardForm
     from apps.loyalty.models import LoyaltyConfig, LoyaltyReward, PointsLedger
     from apps.vouchers.models import Voucher
 
@@ -2153,6 +2489,45 @@ def loyalty_overview(request):
         return HttpResponse('Forbidden.', status=403)
 
     config = LoyaltyConfig.load()
+    can_edit = _is_tenant_admin(request.user)
+    config_form = LoyaltyConfigForm(instance=config)
+    reward_form = LoyaltyRewardForm(tenant=request.tenant)
+    invalid_reward_form = None
+
+    if request.method == 'POST':
+        if not can_edit:
+            return HttpResponseForbidden('Only tenant admins can change loyalty settings.')
+
+        action = request.POST.get('action')
+        if action == 'save_config':
+            config_form = LoyaltyConfigForm(request.POST, instance=config)
+            if config_form.is_valid():
+                config_form.save()
+                messages.success(request, 'Loyalty programme settings saved.')
+                return redirect('core:loyalty')
+        elif action == 'add_reward':
+            reward_form = LoyaltyRewardForm(request.POST, tenant=request.tenant)
+            if reward_form.is_valid():
+                reward_form.save()
+                messages.success(request, 'Loyalty reward added.')
+                return redirect('core:loyalty')
+        elif action == 'update_reward':
+            reward = get_object_or_404(
+                LoyaltyReward.objects.filter(tenant=request.tenant),
+                pk=request.POST.get('reward_id'),
+            )
+            invalid_reward_form = LoyaltyRewardForm(
+                request.POST,
+                instance=reward,
+                tenant=request.tenant,
+            )
+            if invalid_reward_form.is_valid():
+                invalid_reward_form.save()
+                messages.success(request, 'Loyalty reward updated.')
+                return redirect('core:loyalty')
+        else:
+            return HttpResponse('Unsupported loyalty action.', status=400)
+
     now = timezone.now()
     since = now - timedelta(days=30)
 
@@ -2168,12 +2543,22 @@ def loyalty_overview(request):
         offered = r.is_offerable(config)
         if offered:
             best_value = max(best_value, r.package.price / Decimal(r.points_cost))
-        rewards.append({'reward': r, 'rebate': rebate, 'offered': offered,
-                        'over_limit': rebate > config.max_rebate_percent,
-                        'spend_needed': Decimal(r.points_cost) * config.ksh_per_point})
+        reward_item = {
+            'reward': r,
+            'rebate': rebate,
+            'offered': offered,
+            'over_limit': rebate > config.max_rebate_percent,
+            'spend_needed': Decimal(r.points_cost) * config.ksh_per_point,
+        }
+        reward_item['edit_form'] = (
+            invalid_reward_form
+            if invalid_reward_form is not None and invalid_reward_form.instance.pk == r.pk
+            else LoyaltyRewardForm(instance=r, tenant=request.tenant)
+        )
+        rewards.append(reward_item)
 
     last30 = PointsLedger.objects.filter(created_at__gte=since)
-    return render(request, 'core/loyalty_overview.html', {
+    response = render(request, 'core/loyalty_overview.html', {
         'config': config,
         'holders': holders[:10],
         'holder_count': len(holders),
@@ -2184,5 +2569,12 @@ def loyalty_overview(request):
         'vouchers_out': Voucher.objects.filter(points_entry__isnull=False, status='UNUSED', expiry_date__gt=now).count(),
         'vouchers_used': Voucher.objects.filter(points_entry__isnull=False, status='USED').count(),
         'rewards': rewards,
-        'can_edit': _is_main_admin(request.user),
+        'can_edit': can_edit,
+        'config_form': config_form,
+        'reward_form': reward_form,
     })
+    if request.method == 'POST' and (config_form.errors or reward_form.errors or (
+        invalid_reward_form is not None and invalid_reward_form.errors
+    )):
+        response.status_code = 400
+    return response

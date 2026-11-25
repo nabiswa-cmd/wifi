@@ -1,0 +1,88 @@
+{% extends "core/admin_base.html" %}
+{% block title %}SMS &middot; {{ branding.business_name }}{% endblock %}
+{% block admin_title %}SMS to customers{% endblock %}
+{% block admin_content %}
+{% if not configured %}
+<div class="card" role="alert">
+  <p><strong>SMS is not set up on this platform yet.</strong> The platform operator must add the SMS provider settings before messages can be sent.</p>
+</div>
+{% endif %}
+<section class="card" style="margin-bottom:20px;">
+  <h2>24-hour SMS access</h2>
+  {% if activation %}
+    <p>SMS is active until <strong>{{ activation.activated_until|date:"d M Y, H:i" }}</strong>. It will then switch off automatically. Activate it again when you need to send more messages.</p>
+  {% elif pending_activation %}
+    <p>Payment of <strong>KES {{ pending_activation.amount|floatformat:0 }}</strong> is {{ pending_activation.get_status_display|lower }}. Access starts only after Daraja confirms the payment. Refresh this page in a moment to check the status.</p>
+  {% elif activation_price <= 0 %}
+    <p>The platform superadmin has not set the SMS activation price yet.</p>
+  {% elif can_activate %}
+    <p>Pay <strong>KES {{ activation_price|floatformat:0 }}</strong> to enable SMS for 24 hours. The activation starts only after M-Pesa confirms your payment.</p>
+    <form method="post" action="{% url 'sms:activate' %}" style="display:flex;gap:10px;align-items:end;flex-wrap:wrap;">
+      {% csrf_token %}
+      <div>
+        <label for="{{ activation_form.phone_number.id_for_label }}">{{ activation_form.phone_number.label }}</label><br>
+        {{ activation_form.phone_number }}
+      </div>
+      <button class="btn" type="submit">Pay and activate for 24 hours</button>
+    </form>
+  {% elif not configured %}
+    <p>SMS cannot be activated until the platform operator configures SMS delivery.</p>
+  {% else %}
+    <p>Your tenant platform subscription must be active before you can activate SMS.</p>
+  {% endif %}
+</section>
+<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));">
+  <section class="card">
+    <h2>New message</h2>
+    <p>Messages start with <strong>{{ prefix }}</strong> automatically. Send service messages and offers your customers agreed to receive. Used in the last 24 hours: {{ used_today }}.</p>
+    <form method="post" id="sms-form">
+      {% csrf_token %}
+      <input type="hidden" name="idempotency_key" value="{{ key }}">
+      {{ form.audience.errors }}
+      <p><label for="{{ form.audience.id_for_label }}">{{ form.audience.label }}</label><br>{{ form.audience }}</p>
+      {{ form.custom_numbers.errors }}
+      <p><label for="{{ form.custom_numbers.id_for_label }}">{{ form.custom_numbers.label }}</label><br>{{ form.custom_numbers }}<br><small>{{ form.custom_numbers.help_text }}</small></p>
+      {{ form.body.errors }}
+      <p><label for="{{ form.body.id_for_label }}">{{ form.body.label }}</label><br>{{ form.body }}<br><small id="sms-count">{{ form.body.help_text }}</small></p>
+      <button class="btn" type="submit" {% if not can_send %}disabled{% endif %}>Queue message</button>
+    </form>
+  </section>
+  <section class="card">
+    <h2>Recent messages</h2>
+    {% if recent %}
+    <table>
+      <thead><tr><th>When</th><th>To</th><th>Recipients</th><th>Status</th></tr></thead>
+      <tbody>
+      {% for m in recent %}
+        <tr>
+          <td><a href="{% url 'sms:detail' m.id %}">{{ m.created_at|date:"d M H:i" }}</a></td>
+          <td>{{ m.get_audience_display }}</td>
+          <td>{{ m.recipient_count }}</td>
+          <td>{{ m.get_status_display }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}<p>No messages sent yet.</p>{% endif %}
+  </section>
+</div>
+<script>
+(function () {
+  var body = document.getElementById('id_body'), out = document.getElementById('sms-count'), form = document.getElementById('sms-form');
+  if (body && out) {
+    var prefix = {{ prefix|length }};
+    var update = function () {
+      var n = body.value.length + prefix;
+      out.textContent = n + ' characters (' + (n <= 160 ? 1 : Math.ceil(n / 153)) + ' text segment' + ((n <= 160 ? 1 : Math.ceil(n / 153)) > 1 ? 's' : '') + ', including your business name).';
+    };
+    body.addEventListener('input', update); update();
+  }
+  if (form) {
+    form.addEventListener('submit', function () {
+      var b = form.querySelector('button[type=submit]');
+      if (b) { setTimeout(function () { b.disabled = true; }, 0); }
+    });
+  }
+})();
+</script>
+{% endblock %}

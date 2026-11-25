@@ -376,15 +376,6 @@ th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--co
 .toast.toast-leaving { animation: toast-out .35s ease forwards; }
 .toast-danger  { border-left-color: var(--status-danger); }
 .toast-warning { border-left-color: var(--status-warning); }
-/* Customer-facing toast on the landing page (connection-delay notice) 
-   same slide-in/stack mechanics as the admin toast above, but no colored
-   accent strip: it's a heads-up, not a success/warning/error verdict, so
-   it reads as a plain neutral note instead of borrowing status colors. */
-
-.toast-plain .toast-icon {
-  background: color-mix(in srgb, var(--color-primary) 18%, transparent);
-  color: var(--color-primary);
-}
 .toast-icon {
   flex-shrink: 0; width: 20px; height: 20px; border-radius: 50%;
   display: flex; align-items: center; justify-content: center;

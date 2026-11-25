@@ -18,6 +18,9 @@ PUBLIC_AUTH_PATHS = {
     '/signup/google/callback/',
     '/login/google/',
 }
+PUBLIC_AUTH_PATH_PREFIXES = (
+    '/admin-portal/team/set-password/',
+)
 SUSPENDED_READ_PATHS = {
     '/admin-portal/',
     '/admin-portal/billing/',
@@ -31,6 +34,14 @@ SUSPENDED_READ_PATHS = {
 }
 RADIUS_API_PREFIX = '/api/mikrotik/radius/'
 PLATFORM_MPESA_CALLBACK_PATH = '/billing/platform/callback/'
+SMS_MPESA_CALLBACK_PATH = '/billing/sms/callback/'
+# A customer who paid just before the tenant was suspended must still have the
+# payment recorded: Safaricom posts here and the callback only records the
+# result for later STK Query verification. It never creates a new sale.
+CUSTOMER_MPESA_CALLBACK_PATH = '/api/mpesa/callback/'
+# The on-site agent must keep receiving expiry/disconnect jobs for customers
+# who already paid. New sales cannot happen while suspended (portal is off).
+AGENT_PATH_PREFIXES = ('/api/mikrotik/jobs/', '/api/mikrotik/heartbeat/')
 INTERNAL_TASK_PATH = '/api/internal/run-scheduled-tasks/'
 
 
@@ -49,9 +60,13 @@ class TenantResolutionMiddleware(MiddlewareMixin):
         user = getattr(request, 'user', None)
         membership = None
         if user and user.is_authenticated and getattr(user, 'is_staff_account', False):
-            membership = TenantMembership.objects.filter(
-                user=user, tenant=tenant, is_active=True,
+            membership_record = TenantMembership.objects.filter(
+                user=user, tenant=tenant,
             ).select_related('role').first()
+            if membership_record and membership_record.is_active:
+                membership = membership_record
+            elif membership_record and request.path not in PUBLIC_AUTH_PATHS:
+                return HttpResponseForbidden('Your access to this business has been disabled.')
             is_platform_staff = False
             if not membership:
                 from apps.platform.models import PlatformStaff
@@ -70,6 +85,7 @@ class TenantResolutionMiddleware(MiddlewareMixin):
             if (
                 not membership
                 and request.path not in PUBLIC_AUTH_PATHS
+                and not request.path.startswith(PUBLIC_AUTH_PATH_PREFIXES)
                 and (
                     is_platform_staff
                     or Tenant.objects.exclude(status=Tenant.Status.CLOSED).count() > 1
@@ -100,7 +116,11 @@ class TenantResolutionMiddleware(MiddlewareMixin):
         if tenant.status == Tenant.Status.SUSPENDED or subscription_expired:
             if (
                 request.path in PUBLIC_AUTH_PATHS
+                or request.path.startswith(PUBLIC_AUTH_PATH_PREFIXES)
                 or request.path == PLATFORM_MPESA_CALLBACK_PATH
+                or request.path == CUSTOMER_MPESA_CALLBACK_PATH
+                or request.path == SMS_MPESA_CALLBACK_PATH
+                or request.path.startswith(AGENT_PATH_PREFIXES)
                 or request.path.startswith(RADIUS_API_PREFIX)
                 or (
                     getattr(user, 'is_superuser', False)

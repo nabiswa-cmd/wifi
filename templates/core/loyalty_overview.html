@@ -8,8 +8,20 @@
     Programme status:
     {% if config.enabled %}<span class="badge badge-success">ON</span>{% else %}<span class="badge badge-warning">OFF (nothing is earned or redeemable)</span>{% endif %}
     &middot; Past purchases: {% if config.include_past_purchases %}<strong>count</strong>{% else %}<strong>do not count</strong>{% endif %}.
-    {% if can_edit %}&middot; Change the rules and rewards in <a href="/django-admin/loyalty/">Django admin &rarr; Loyalty</a>.{% endif %}
   </p>
+
+  {% if can_edit %}
+  <section class="card" style="margin-bottom:14px;">
+    <h3>Programme settings</h3>
+    <p class="list-meaning">When past purchases are enabled, each customer's eligible successful M-Pesa payments are credited once the next time they open their points page.</p>
+    <form method="post" class="loyalty-form">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="save_config">
+      {{ config_form.as_p }}
+      <button class="btn btn-primary" type="submit">Save settings</button>
+    </form>
+  </section>
+  {% endif %}
 
   <div class="tile-grid" style="margin-bottom:12px;">
     {% include "core/_stat_tile.html" with icon="bi-stars" tone="amber" label="Points customers hold" value=outstanding %}
@@ -26,7 +38,7 @@
   <p class="list-meaning" style="margin:0 0 8px;">Rebate = what you give away as a % of what the customer spent to earn it. Your ceiling is {{ config.max_rebate_percent|floatformat:"-2" }}%.</p>
   <div class="card">
     <table>
-      <thead><tr><th>Reward</th><th>Package price</th><th>Points</th><th>Customer spends</th><th>Rebate</th><th>Status</th></tr></thead>
+      <thead><tr><th>Reward</th><th>Package price</th><th>Points</th><th>Customer spends</th><th>Rebate</th><th>Status</th>{% if can_edit %}<th>Manage</th>{% endif %}</tr></thead>
       <tbody>
         {% for r in rewards %}
         <tr>
@@ -41,11 +53,35 @@
             {% elif r.offered %}<span class="badge badge-success">Offered</span>
             {% else %}<span class="badge badge-info">Package not for sale</span>{% endif %}
           </td>
+          {% if can_edit %}
+          <td data-label="Manage">
+            <form method="post" class="loyalty-form reward-edit-form">
+              {% csrf_token %}
+              <input type="hidden" name="action" value="update_reward">
+              <input type="hidden" name="reward_id" value="{{ r.reward.pk }}">
+              {{ r.edit_form.as_p }}
+              <button class="btn btn-secondary" type="submit">Save reward</button>
+            </form>
+          </td>
+          {% endif %}
         </tr>
-        {% empty %}<tr><td colspan="6">No rewards created yet. Add one in Django admin &rarr; Loyalty rewards.</td></tr>{% endfor %}
+        {% empty %}<tr><td colspan="{% if can_edit %}7{% else %}6{% endif %}">No rewards created yet.</td></tr>{% endfor %}
       </tbody>
     </table>
   </div>
+
+  {% if can_edit %}
+  <section class="card" style="margin-top:14px;">
+    <h3>Add a reward</h3>
+    <p class="list-meaning">Only packages belonging to this business can be selected. Rewards above the rebate ceiling cannot be saved or offered.</p>
+    <form method="post" class="loyalty-form">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="add_reward">
+      {{ reward_form.as_p }}
+      <button class="btn btn-primary" type="submit">Add reward</button>
+    </form>
+  </section>
+  {% endif %}
 
   <h3 style="margin:18px 0 8px;">Biggest balances ({{ holder_count }} customer{{ holder_count|pluralize }} hold points)</h3>
   <div class="card">
@@ -59,4 +95,12 @@
     </table>
   </div>
 </div>
+<style>
+  .loyalty-form p { display: grid; gap: 5px; margin: 10px 0; }
+  .loyalty-form input:not([type="checkbox"]), .loyalty-form select {
+    min-height: 38px; padding: 7px 9px; border: 1px solid var(--color-border);
+    border-radius: 8px; background: var(--color-surface); color: var(--color-text);
+  }
+  .reward-edit-form { min-width: 230px; }
+</style>
 {% endblock %}

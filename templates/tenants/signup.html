@@ -49,12 +49,7 @@
           var businessInput = document.getElementById('google-business-name');
           googleForm.elements['credential'].value = response.credential || '';
           googleForm.elements['business_name'].value = businessInput ? businessInput.value.trim() : '';
-          if (googleForm.elements['business_name'].value) {
-            googleForm.submit();
-          } else {
-            businessInput && businessInput.focus();
-            alert('Enter your business or ISP name before continuing with Google.');
-          }
+          googleForm.submit();
         }
       </script>
     {% else %}

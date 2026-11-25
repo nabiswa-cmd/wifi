@@ -29,6 +29,11 @@ PPPoE workflows, and tenant-specific administration.
   the LAN, and reports job results and router status.
 - The billing engine, customer and staff portals, vouchers, loyalty, reports,
   and light/dark themes are implemented in the Django application.
+- Tenant Admins manage team access, customer-facing package/router profiles,
+  and loyalty settings/rewards in the tenant portal. Staff invitations use a
+  one-time password setup link sent by the configured email service. Team roles
+  are tenant-specific; shareholder and platform-company administration remain
+  outside tenant self-service.
 
 ## Readiness and external setup
 
@@ -38,6 +43,9 @@ VPS, shared Daraja credentials, configured FreeRADIUS/VPN services, and a
 physical MikroTik router. The setup preview must be reviewed and backed up
 before applying it to an existing router. No live Safaricom, domain, VPS,
 RADIUS, VPN, or RouterOS connectivity is verified by the local test suite.
+Configure outbound email (`EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, and
+`DEFAULT_FROM_EMAIL`) before inviting tenant staff so password setup links can
+be delivered.
 
 ## Running locally
 

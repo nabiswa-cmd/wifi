@@ -4,13 +4,37 @@
 <div style="padding:20px;">
   <h2>Packages</h2>
 
+  {% if can_manage_packages %}
+  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));">
+    <section class="card">
+      <h3>Add a customer package</h3>
+      <p>Set the price and access period. Active packages need a router profile registered to this tenant.</p>
+      <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="add_package">
+        {{ package_form.as_p }}
+        <button class="btn" type="submit">Add package</button>
+      </form>
+    </section>
+    <section class="card">
+      <h3>Register a router profile</h3>
+      <p>The profile name must already exist on the selected MikroTik. Registering it here makes it selectable for this tenant's packages.</p>
+      <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="add_profile">
+        {{ profile_form.as_p }}
+        <button class="btn btn-secondary" type="submit">Register profile</button>
+      </form>
+    </section>
+  </div>
+  {% endif %}
 
   <div class="card">
     <table>
       <thead>
         <tr>
           <th>Package</th><th>Time</th><th>Speed (down / up)</th><th>Data</th><th>Devices</th>
-          <th>Status</th><th>Price ({{ branding.currency }})</th>
+          <th>Router profile</th><th>Status</th><th>Price ({{ branding.currency }})</th>
         </tr>
       </thead>
       <tbody>
@@ -26,6 +50,9 @@
             {% if p.fup_limit_mb %}<div class="cust-sub">FUP {{ p.fup_limit_mb }} MB</div>{% endif %}
           </td>
           <td data-label="Devices">{{ p.device_limit }}</td>
+          <td data-label="Router profile">
+            {% if p.mikrotik_profile %}{{ p.mikrotik_profile.profile_name }} ({{ p.mikrotik_profile.get_service_type_display }}){% else %}<span class="badge badge-danger">Not mapped</span>{% endif %}
+          </td>
           <td data-label="Status"><span class="badge {% if p.is_active %}badge-success{% else %}badge-danger{% endif %}">{% if p.is_active %}Active{% else %}Disabled{% endif %}</span></td>
           <td data-label="Price">
             {% if can_edit_price %}
@@ -44,7 +71,7 @@
           </td>
         </tr>
         {% empty %}
-        <tr><td colspan="7">No packages have been created yet.</td></tr>
+        <tr><td colspan="8">No packages have been created yet.</td></tr>
         {% endfor %}
       </tbody>
     </table>

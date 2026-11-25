@@ -12,10 +12,10 @@ def staff_role_name(user, tenant=None):
         return profile.role.name
 
     membership = TenantMembership.objects.filter(
-        user=user, tenant=tenant, is_active=True,
+        user=user, tenant=tenant,
     ).select_related('role').first()
     if membership:
-        return membership.role.name
+        return membership.role.name if membership.is_active else None
 
     if Tenant.objects.exclude(status=Tenant.Status.CLOSED).count() == 1:
         return profile.role.name

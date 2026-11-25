@@ -128,9 +128,13 @@ def _create_tenant_owner(
             if User._base_manager.select_for_update().filter(email__iexact=email).exists():
                 raise ValueError('An account already uses this email address.')
 
-            slug = _tenant_slug_for_name(business_name)
+            display_name = business_name.strip() or 'My ISP'
+            slug_name = business_name.strip() or (
+                f'isp-{hashlib.sha256(email.encode("utf-8")).hexdigest()[:10]}'
+            )
+            slug = _tenant_slug_for_name(slug_name)
             tenant = Tenant.objects.create(
-                name=business_name,
+                name=display_name,
                 slug=slug,
                 primary_domain=f'{slug}.{settings.PLATFORM_BASE_DOMAIN}',
                 status=Tenant.Status.TRIAL,
