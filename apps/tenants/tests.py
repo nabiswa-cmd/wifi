@@ -373,10 +373,11 @@ class TenantSignupTests(TestCase):
     def test_signup_and_login_pages_offer_the_expected_auth_options(self):
         response = self.client.get(reverse('tenants:signup'), **self.host)
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'Sign up with email')
+        self.assertContains(response, 'Create account')
         self.assertContains(response, 'Continue with Google')
-        self.assertContains(response, 'g_id_onload')
-        self.assertContains(response, 'handleGoogleOneTapSignup')
+        self.assertContains(response, 'one-day free trial')
+        self.assertNotContains(response, 'g_id_onload')
+        self.assertNotContains(response, 'handleGoogleOneTapSignup')
 
         response = self.client.get(reverse('core:admin_login'), **self.host)
         self.assertEqual(response.status_code, 200)
@@ -384,6 +385,37 @@ class TenantSignupTests(TestCase):
         self.assertContains(response, 'Continue with Google')
         self.assertContains(response, 'Create a tenant account')
         self.assertContains(response, 'handleGoogleOneTapLogin')
+
+    def test_google_signup_allows_omitting_business_name(self):
+        response = self.client.post(
+            reverse('tenants:signup_google'),
+            {'business_name': ''},
+            **self.host,
+        )
+        self.assertEqual(response.status_code, 302)
+        state = parse_qs(urlsplit(response['Location']).query)['state'][0]
+        token_response = Mock()
+        token_response.json.return_value = {'access_token': 'google-test-access-token'}
+        profile_response = Mock()
+        profile_response.json.return_value = {
+            'email': 'unnamed-google-owner@example.test',
+            'email_verified': True,
+            'name': 'Unnamed Google Owner',
+        }
+        with (
+            patch('apps.tenants.views.requests.post', return_value=token_response),
+            patch('apps.tenants.views.requests.get', return_value=profile_response),
+        ):
+            response = self.client.get(
+                f'{reverse("tenants:google_callback")}?' +
+                urlencode({'state': state, 'code': 'test-code'}),
+                **self.host,
+            )
+
+        tenant = Tenant.objects.get(name='My ISP')
+        owner = User.objects.get(email='unnamed-google-owner@example.test')
+        self.assertEqual(response['Location'], f'https://{tenant.primary_domain}/admin-portal/')
+        self.assertTrue(TenantMembership.objects.filter(tenant=tenant, user=owner).exists())
 
     def _email_signup(self, email='owner@example.test', business_name='New Example ISP'):
         form_data = {

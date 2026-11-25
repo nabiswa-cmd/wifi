@@ -583,12 +583,6 @@ def google_one_tap(request):
 
     if request.POST.get('flow') == 'signup':
         business_name = request.POST.get('business_name', '').strip()
-        if not business_name:
-            return _signup_page(
-                request,
-                error='Enter your business or ISP name before continuing with Google.',
-                status=400,
-            )
         if not settings.PLATFORM_BASE_DOMAIN:
             return _signup_page(
                 request,
@@ -755,8 +749,6 @@ def google_callback(request):
 
     if flow_state.get('flow') == 'signup':
         business_name = flow_state.get('business_name', '')
-        if not business_name:
-            return _signup_page(request, error='Enter your business name and try Google signup again.', status=400)
         try:
             tenant, owner = _create_tenant_owner(
                 email,
