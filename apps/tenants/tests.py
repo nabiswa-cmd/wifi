@@ -383,8 +383,11 @@ class TenantSignupTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Email or username')
         self.assertContains(response, 'Continue with Google')
-        self.assertContains(response, 'Create a tenant account')
-        self.assertContains(response, 'handleGoogleOneTapLogin')
+        self.assertContains(response, 'Create an account')
+        self.assertContains(response, 'login-layout')
+        self.assertNotContains(response, 'g_id_onload')
+        self.assertNotContains(response, 'handleGoogleOneTapLogin')
+        self.assertEqual(response.content.decode().count('Continue with Google'), 1)
 
     def test_google_signup_allows_omitting_business_name(self):
         response = self.client.post(
@@ -694,6 +697,21 @@ class TenantSignupTests(TestCase):
         self.assertEqual(
             owner.google_picture_url,
             'https://lh3.googleusercontent.com/a/one-tap-owner-photo',
+        )
+
+    def test_google_login_without_credential_shows_redirect_flow_guidance(self):
+        response = self.client.post(
+            reverse('tenants:google_one_tap'),
+            {'flow': 'login', 'credential': ''},
+            **self.host,
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertContains(response, 'use the Continue with Google button', status_code=400)
+        self.assertNotContains(
+            response,
+            'Google One Tap did not provide a credential',
+            status_code=400,
         )
 
     def test_google_one_tap_login_requires_tenant_membership(self):

@@ -89,6 +89,12 @@ DEFAULT_FROM_EMAIL="LOGIC ISP <you@example.com>"
 GOOGLE_OAUTH_CLIENT_ID=
 GOOGLE_OAUTH_CLIENT_SECRET=
 
+# Google OAuth Web client configuration
+# Authorized redirect URI: https://ispkenya.online/signup/google/callback/
+# Replace ispkenya.online with the configured PLATFORM_BASE_DOMAIN if different.
+# Sign-in and signup share this callback on the platform base domain.
+# Authorized JavaScript origins are not used by the current redirect-based flow.
+
 # Shared Daraja collection account
 MPESA_ENV=production        # use sandbox first
 MPESA_CONSUMER_KEY=

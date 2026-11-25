@@ -33,6 +33,8 @@ class MarketingHomeTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Run your Wi-Fi business from one place')
         self.assertContains(response, 'Get started')
+        self.assertContains(response, 'href="/privacy"')
+        self.assertContains(response, 'href="/terms"')
         self.assertNotContains(response, 'Private ISP Name')
         self.assertNotContains(response, 'Tenant-only welcome text')
 
@@ -47,3 +49,16 @@ class MarketingHomeTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Tenant-only welcome text')
+
+    def test_privacy_and_terms_pages_work_on_platform_and_tenant_hosts(self):
+        for path, heading in (
+            ('/privacy', 'Privacy Policy'),
+            ('/terms', 'Terms of Service'),
+        ):
+            for host in ('logicisp.test', self.default_tenant.primary_domain):
+                with self.subTest(path=path, host=host):
+                    response = self.client.get(path, HTTP_HOST=host)
+
+                    self.assertEqual(response.status_code, 200)
+                    self.assertContains(response, heading)
+                    self.assertContains(response, 'Draft for review')

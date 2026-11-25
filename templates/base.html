@@ -11,6 +11,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="{% static 'favicons/apple-touch-icon.png' %}">
   <link rel="icon" type="image/png" sizes="32x32" href="{% static 'favicons/favicon-32x32.png' %}">
   <link rel="icon" type="image/png" sizes="16x16" href="{% static 'favicons/favicon-16x16.png' %}">
+  <link rel="icon" href="{% static 'favicons/favicon.ico' %}" sizes="any">
   <link rel="manifest" href="{% static 'favicons/site.webmanifest' %}">
 
   <!-- Self-hosted so icons still show inside the MikroTik walled garden (no external CDN needed) -->
@@ -99,6 +100,8 @@
           <a href="#package" class="footer-link">Packages</a>
           <a href="#reconnect" class="footer-link">Reconnect / Voucher</a>
           {% if branding.phone_number %}<a href="tel:{{ branding.phone_number }}" class="footer-link">Support</a>{% endif %}
+          <a href="{% url 'privacy_policy' %}" class="footer-link">Privacy</a>
+          <a href="{% url 'terms_of_service' %}" class="footer-link">Terms</a>
         </div>
 
       </div>

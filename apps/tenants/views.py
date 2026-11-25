@@ -544,13 +544,17 @@ def google_one_tap(request):
 
     credential = request.POST.get('credential', '').strip()
     if not credential:
+        message = (
+            'Google did not send a sign-in credential. '
+            'Please use the Continue with Google button to try again.'
+        )
         if request.POST.get('flow') == 'login':
             return render(request, 'core/login.html', {
-                'error': 'Google One Tap did not provide a credential.',
+                'error': message,
                 'google_oauth_enabled': True,
                 'google_client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
             }, status=400)
-        return _signup_page(request, error='Google One Tap did not provide a credential.', status=400)
+        return _signup_page(request, error=message, status=400)
 
     try:
         email, owner_name, picture_url = _verify_google_one_tap_credential(credential)

@@ -397,13 +397,15 @@ it checks callback amount/receipt and waits for STK Query verification.
 For Gmail SMTP, use a Google App Password (not the account's normal password)
 and set `DEFAULT_FROM_EMAIL` to an address permitted by that mailbox. Configure
 the Google OAuth web client with the callback URL above and keep its client
-secret only in the restricted VPS environment file. In Google Cloud, add each
-deployed domain exactly to **Authorized JavaScript origins**, for example
-`https://example.com` and `https://tenant-slug.example.com`; wildcard origins
-may not satisfy Google's origin validation.
-Enable Google Identity Services and save `GOOGLE_OAUTH_CLIENT_ID` and
-`GOOGLE_OAUTH_CLIENT_SECRET` on the VPS before testing One Tap or the "Continue
-with Google" button.
+secret only in the restricted VPS environment file. Both tenant sign-in and
+signup use this same redirect-based OAuth callback on the platform base domain;
+tenant subdomains do not need separate callback URLs. The current sign-in pages
+do not use Google Identity Services or require JavaScript origins. If another
+Google JavaScript API is added later, add its exact HTTPS site origins (never a
+wildcard) to **Authorized JavaScript origins**. Add the base domain, such as
+`ispkenya.online`, to the OAuth consent screen's **Authorized domains**.
+Save `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` on the VPS before
+testing the "Continue with Google" buttons.
 
 The customer and staff portals resolve tenants by hostname. Each tenant uses
 the same application but receives a different subdomain and tenant-scoped
