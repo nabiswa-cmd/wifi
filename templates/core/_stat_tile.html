@@ -3,10 +3,21 @@ Dashboard tile. Params: icon (Bootstrap Icons class), tone (blue/green/amber/red
 label, value, prefix (optional, e.g. currency), href (optional;
 without it the tile is not clickable).
 {% endcomment %}
-{% if href %}<a class="stat-tile tone-{{ tone }}" href="{{ href }}">{% else %}<div class="stat-tile tone-{{ tone }}">{% endif %}
+{% if href %}<a class="stat-tile tone-{{ tone }}" data-stat-label="{{ label }}" href="{{ href }}">{% else %}<div class="stat-tile tone-{{ tone }}" data-stat-label="{{ label }}">{% endif %}
   <span class="stat-icon"><i class="bi {{ icon }}" aria-hidden="true"></i></span>
   <span class="stat-body">
     <span class="stat-label">{{ label }}</span>
     <span class="stat-value">{% if prefix %}<small>{{ prefix }}</small> {% endif %}{{ value }}</span>
   </span>
+  {% if label == "Active Users" %}
+  <span class="wifi-decoration" aria-hidden="true">
+    <svg viewBox="0 0 64 64">
+      <path class="wifi-small" d="M23 42 Q32 33 41 42"/>
+      <circle class="wifi-dot" cx="32" cy="52" r="4"/>
+      <path class="wifi-medium" d="M14 31 Q32 15 50 31"/>
+      <path class="wifi-large" d="M5 20 Q32 -4 59 20"/>
+    </svg>
+  </span>
+  <span class="rain-container" aria-hidden="true"></span>
+  {% endif %}
   {% if href %}</a>{% else %}</div>{% endif %}

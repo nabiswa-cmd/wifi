@@ -4,9 +4,9 @@
 {% block title %}{{ branding.business_name }} &middot; Get Connected{% endblock %}
 {% block content %}
 <div style="text-align:center; padding:32px 16px 8px;">
-  <div style="display:flex; align-items:center; justify-content:center; gap:14px;">
-
-    <h1 style="font-family:'Tangerine',cursive; font-size:3.2rem; font-weight:400; line-height:1; margin:0;">{{ branding.business_name }}</h1>
+  <div style="display:flex; align-items:center; justify-content:center; gap:12px;">
+    {% if not branding.logo %}<img src="{% static 'images/logo-mark.png' %}" alt="LOGIC ISP" style="width:56px;height:56px;object-fit:contain;">{% endif %}
+    <h1 style="font-size:2.7rem; font-weight:800; line-height:1; margin:0;">{{ branding.business_name|default:"LOGIC ISP" }}</h1>
   </div>
   <p style="color:var(--color-text-muted);">{{ branding.portal_message }}</p>
   <p style="font-size:.85rem;">
@@ -312,7 +312,7 @@
 {% block extra_scripts %}
 <style id="signal-gauge-css">
 /* =========================================================
-   NABISWA LOGIC WIFI — SIGNAL GAUGE LOADER (phase-aware)
+   LOGIC ISP   SIGNAL GAUGE LOADER (phase-aware)
    An instrument dial. One arc travels the ring every 2.4 s. The loader
    root carries data-step="0..4" (set by NabiswaConnect), and each phase
    changes what the dial shows:
@@ -669,10 +669,10 @@
 }
 </style>
 
-<!-- Nabiswa Logic WiFi: Signal Gauge loader (payment + connection). Inlined so no separate JS file is needed. -->
+<!-- LOGIC ISP: Signal Gauge loader (payment + connection). Inlined so no separate JS file is needed. -->
 <script>
 /* =========================================================
-   Nabiswa Logic WiFi — payment / connection loader
+   LOGIC ISP   payment / connection loader
    (Inlined in this template; no separate JS file.)
 
    The picture is the phase-aware "Signal Gauge" (see the <style id="signal-gauge-css">

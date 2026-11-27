@@ -1,8 +1,16 @@
 {% extends "base.html" %}
+{% load static %}
 {% block content %}
 <div class="admin-shell">
   <div class="admin-sidebar" id="adminSidebar">
-    <div class="admin-sidebar-brand">{{ branding.business_name }}</div>
+  <div class="admin-sidebar-brand" style="display:flex;align-items:center;gap:10px;">
+    {% if branding.logo %}
+      <img src="{{ branding.logo.url }}" alt="{{ branding.business_name|default:'LOGIC ISP' }}" style="width:34px;height:34px;object-fit:contain;">
+    {% else %}
+      <img src="{% static 'images/logo-mark.png' %}" alt="{{ branding.business_name|default:'LOGIC ISP' }}" style="width:34px;height:34px;object-fit:contain;">
+    {% endif %}
+    <span>{{ branding.business_name|default:"LOGIC ISP" }}</span>
+  </div>
     <nav>
       <a href="{% url 'core:dashboard' %}" class="{% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}">Dashboard</a>
       {% if request.user.staff_profile.role.name == 'SUPER_ADMIN' or request.user.staff_profile.role.name == 'SHAREHOLDER' %}
@@ -134,8 +142,8 @@
     --tone-c: var(--tone, var(--color-primary));
     position: relative; overflow: hidden; display: flex; align-items: stretch; gap: 14px; padding: 16px 18px; min-height: 92px; min-width: 0;
     background: color-mix(in srgb, var(--color-surface) 94%, transparent);
-    border: 1px solid var(--color-border); border-radius: 10px;
-    box-shadow: 0 1px 2px rgba(16, 24, 40, .05);
+    border: 1px solid var(--color-border); border-radius: 12px;
+    box-shadow: 0 2px 3px rgba(16, 24, 40, .05);
     color: inherit; text-decoration: none;
   }
   /* Hover (clickable tiles only): the whole box takes the tile's own colour
@@ -171,6 +179,44 @@
   .stat-label { font-size: .8rem; line-height: 1.3; color: var(--color-text-muted); font-weight: 600; letter-spacing: .01em; }
   .stat-value { font-size: 1.65rem; font-weight: 700; line-height: 1.15; letter-spacing: -.01em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .stat-value small { font-size: .8rem; font-weight: 600; color: var(--color-text-muted); letter-spacing: 0; }
+
+  .stat-tile[data-stat-label="Active Users"] { min-height: 138px; }
+  .stat-tile[data-stat-label="Active Users"] .wifi-decoration {
+    position: absolute; width: 76px; height: 76px; right: 18px; bottom: -5px;
+    color: var(--color-text-muted); pointer-events: none; z-index: 2;
+  }
+  .wifi-decoration svg { width: 100%; height: 100%; overflow: visible; }
+  .wifi-decoration path {
+    fill: none; stroke: currentColor; stroke-width: 4; stroke-linecap: round;
+    opacity: 0; transform: translateY(-20px);
+  }
+  .wifi-decoration circle { fill: currentColor; opacity: 0; transform: translateY(-20px); }
+  .stat-tile[data-stat-label="Active Users"]:hover .wifi-small,
+  .stat-tile[data-stat-label="Active Users"]:focus-visible .wifi-small { animation: signalDrop .22s ease-out forwards; }
+  .stat-tile[data-stat-label="Active Users"]:hover .wifi-dot,
+  .stat-tile[data-stat-label="Active Users"]:focus-visible .wifi-dot { animation: signalDrop .22s ease-out .02s forwards; }
+  .stat-tile[data-stat-label="Active Users"]:hover .wifi-medium,
+  .stat-tile[data-stat-label="Active Users"]:focus-visible .wifi-medium { animation: signalDrop .22s ease-out .12s forwards; }
+  .stat-tile[data-stat-label="Active Users"]:hover .wifi-large,
+  .stat-tile[data-stat-label="Active Users"]:focus-visible .wifi-large { animation: signalDrop .22s ease-out .24s forwards; }
+  .rain-container {
+    display: none; position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 1;
+    background-image: repeating-linear-gradient(90deg, transparent 0 26px, color-mix(in srgb, var(--color-text-muted) 35%, transparent) 27px 28px, transparent 29px 52px);
+    background-size: 52px 18px;
+  }
+  .stat-tile[data-stat-label="Active Users"]:hover .rain-container,
+  .stat-tile[data-stat-label="Active Users"]:focus-visible .rain-container {
+    display: block; opacity: .45; animation: rainFall .65s linear infinite;
+  }
+  @keyframes signalDrop {
+    0% { opacity: 0; transform: translateY(-20px); }
+    65% { opacity: 1; transform: translateY(3px); }
+    100% { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes rainFall {
+    0% { background-position: 0 -18px; }
+    100% { background-position: 0 138px; }
+  }
 
   /* Charts: two columns on large screens, stacked (revenue first, devices
      below it) on small screens. min-width:0 lets the columns shrink so a

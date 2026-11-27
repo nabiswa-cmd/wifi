@@ -38,8 +38,12 @@
 
     <header class="topbar">
       <div class="brand">
-        {% if branding.logo %}<img src="{{ branding.logo.url }}" alt="{{ branding.business_name }}">{% endif %}
-        <span style="font-family:'Tangerine',cursive; font-size:1.7rem; line-height:1;">{{ branding.business_name }}</span>
+        {% if branding.logo %}
+          <img src="{{ branding.logo.url }}" alt="{{ branding.business_name|default:'LOGIC ISP' }}">
+        {% else %}
+          <img src="{% static 'images/logo-mark.png' %}" alt="{{ branding.business_name|default:'LOGIC ISP' }}">
+        {% endif %}
+        <span style="font-size:1.35rem; font-weight:800; line-height:1;">{{ branding.business_name|default:"LOGIC ISP" }}</span>
       </div>
       <button class="theme-toggle" id="theme-toggle-btn" onclick="toggleNabiswaTheme()" title="Toggle theme" aria-label="Toggle light and dark theme">
         <svg id="icon-sun" class="theme-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -68,8 +72,12 @@
       <div class="footer-grid">
 
         <div class="footer-col footer-brand">
-          {% if branding.logo %}<img src="{{ branding.logo.url }}" alt="{{ branding.business_name }}" class="footer-logo">{% endif %}
-          <h3 class="footer-brand-name" style="font-family:'Tangerine',cursive; font-size:1.7rem; line-height:1;">{{ branding.business_name|default:"Nabiswa Logic Wifi" }}</h3>
+          {% if branding.logo %}
+            <img src="{{ branding.logo.url }}" alt="{{ branding.business_name|default:'LOGIC ISP' }}" class="footer-logo">
+          {% else %}
+            <img src="{% static 'images/logo-mark.png' %}" alt="{{ branding.business_name|default:'LOGIC ISP' }}" class="footer-logo">
+          {% endif %}
+          <h3 class="footer-brand-name" style="font-size:1.35rem; line-height:1;">{{ branding.business_name|default:"LOGIC ISP" }}</h3>
           <p class="footer-tagline">Fast, reliable Wi-Fi connect in seconds, browse without limits.</p>
         </div>
 
@@ -96,7 +104,7 @@
       </div>
 
       <div class="footer-bottom">
-        <p>&copy; {% now "Y" %} {{ branding.business_name|default:"Nabiswa Logic Wifi" }}. All rights reserved.</p>
+        <p>&copy; {% now "Y" %} {{ branding.business_name|default:"LOGIC ISP" }}. All rights reserved.</p>
       </div>
     </footer>
   </div>

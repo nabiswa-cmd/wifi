@@ -1,5 +1,5 @@
 /* =========================================================
-   Nabiswa Logic WiFi — Link Path loader
+   LOGIC ISP   Link Path loader
    File: static/js/connect-loader.js
 
    One loader for the whole purchase modal, from the moment the

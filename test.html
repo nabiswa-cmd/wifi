@@ -1,0 +1,382 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LOGIC ISP - WiFi Billing Dashboard</title>
+
+<style>
+:root {
+    color-scheme: light dark;
+
+    --page-bg: #f5f3f0;
+    --card-bg: #ffffff;
+    --card-border: #dedbd5;
+    --text-main: #20252b;
+    --text-muted: #64748b;
+    --wifi-color: #64748b;
+    --rain-color: #64748b;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --page-bg: #111827;
+        --card-bg: #1f2937;
+        --card-border: #374151;
+        --text-main: #f1f5f9;
+        --text-muted: #cbd5e1;
+        --wifi-color: #e2e8f0;
+        --rain-color: #93c5fd;
+    }
+}
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    padding: 40px;
+    background: var(--page-bg);
+    font-family: Arial, sans-serif;
+    transition: background .25s ease;
+}
+
+/* ACTIVE USERS BUTTON */
+.active-users {
+    position: relative;
+    width: 357px;
+    height: 138px;
+    padding: 25px 30px;
+
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+
+    color: var(--text-main);
+    text-align: left;
+    cursor: pointer;
+    overflow: hidden;
+
+    box-shadow: 0 2px 3px rgba(0,0,0,.05);
+
+    transition: background .25s, border-color .25s;
+}
+
+/* BUTTON TEXT */
+.active-heading {
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 1px;
+    color: var(--text-muted);
+    z-index: 3;
+}
+
+.active-count {
+    font-size: 34px;
+    font-weight: 700;
+    color: var(--text-main);
+    z-index: 3;
+}
+
+.connection-status {
+    font-size: 14px;
+    color: var(--text-muted);
+    z-index: 3;
+}
+
+.status-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    background: #22a06b;
+    border-radius: 50%;
+    margin-right: 5px;
+}
+
+/* WIFI SYMBOL */
+.wifi-decoration {
+    position: absolute;
+    width: 76px;
+    height: 76px;
+    right: 25px;
+    bottom: -5px;
+
+    color: var(--wifi-color);
+    pointer-events: none;
+    z-index: 2;
+}
+
+.wifi-decoration svg {
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+}
+
+.wifi-decoration path {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 4;
+    stroke-linecap: round;
+}
+
+.wifi-decoration circle {
+    fill: currentColor;
+}
+
+/* HIDE WIFI UNTIL HOVER */
+.wifi-decoration path,
+.wifi-decoration circle {
+    opacity: 0;
+    transform: translateY(-20px);
+}
+
+/* SMALLEST CURVE */
+.active-users:hover .wifi-small {
+    animation: signalDrop .22s ease-out forwards;
+}
+
+/* WIFI DOT */
+.active-users:hover .wifi-dot {
+    animation: signalDrop .22s ease-out .02s forwards;
+}
+
+/* MIDDLE CURVE */
+.active-users:hover .wifi-medium {
+    animation: signalDrop .22s ease-out .12s forwards;
+}
+
+/* LARGEST CURVE */
+.active-users:hover .wifi-large {
+    animation: signalDrop .22s ease-out .24s forwards;
+}
+
+@keyframes signalDrop {
+    0% {
+        opacity: 0;
+        transform: translateY(-20px);
+    }
+
+    65% {
+        opacity: 1;
+        transform: translateY(3px);
+    }
+
+    100% {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+/* RAIN CONTAINER */
+.rain-container {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 1;
+    display: none;
+}
+
+/* SHOW RAIN WHEN PROCESSING */
+.active-users.is-loading .rain-container {
+    display: block;
+}
+
+/* INDIVIDUAL RAIN DROPS */
+.rain-drop {
+    position: absolute;
+    top: -15px;
+    width: 2px;
+    height: 13px;
+    background: var(--rain-color);
+    border-radius: 2px;
+    opacity: 0;
+    animation: rainFall .65s linear infinite;
+}
+
+@keyframes rainFall {
+    0% {
+        transform: translateY(-10px);
+        opacity: 0;
+    }
+
+    15% {
+        opacity: .8;
+    }
+
+    85% {
+        opacity: .8;
+    }
+
+    100% {
+        transform: translateY(165px);
+        opacity: 0;
+    }
+}
+
+/* LOADING TEXT */
+.loading-text {
+    display: none;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-muted);
+    z-index: 3;
+}
+
+.active-users.is-loading .loading-text {
+    display: block;
+}
+
+.active-users.is-loading .connection-status {
+    display: none;
+}
+
+/* KEEP BUTTON INTERACTIVE */
+.active-users.is-loading {
+    cursor: wait;
+}
+
+.active-users:disabled {
+    cursor: wait;
+}
+
+.active-users:focus-visible {
+    outline: 2px solid var(--wifi-color);
+    outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .active-users *,
+    .active-users {
+        animation-duration: .01ms !important;
+        transition-duration: .01ms !important;
+    }
+}
+</style>
+</head>
+
+<body>
+<header style="display:flex;align-items:center;gap:12px;margin-bottom:24px;">
+    <img src="static/images/logo-mark.png" alt="LOGIC ISP" style="width:64px;height:64px;object-fit:contain;">
+    <strong style="font-size:22px;">LOGIC ISP</strong>
+</header>
+
+<button class="active-users" id="activeUsers"
+        type="button" aria-label="View active users">
+
+    <span class="active-heading">
+        ACTIVE USERS
+    </span>
+
+    <span class="active-count" id="activeCount">
+        24
+    </span>
+
+    <span class="connection-status">
+        <span class="status-dot"></span>
+        Connected
+    </span>
+
+    <span class="loading-text" aria-live="polite">
+        Processing request...
+    </span>
+
+    <!-- WIFI SYMBOL -->
+    <span class="wifi-decoration" aria-hidden="true">
+
+        <svg viewBox="0 0 64 64">
+
+            <path class="wifi-small"
+                  d="M23 42 Q32 33 41 42"/>
+
+            <circle class="wifi-dot"
+                    cx="32" cy="52" r="4"/>
+
+            <path class="wifi-medium"
+                  d="M14 31 Q32 15 50 31"/>
+
+            <path class="wifi-large"
+                  d="M5 20 Q32 -4 59 20"/>
+
+        </svg>
+
+    </span>
+
+    <!-- RAIN EFFECT -->
+    <span class="rain-container" id="rainContainer"
+          aria-hidden="true"></span>
+
+</button>
+
+<script>
+const button = document.getElementById("activeUsers");
+const rainContainer = document.getElementById("rainContainer");
+
+let loading = false;
+
+function createRain() {
+    rainContainer.innerHTML = "";
+
+    for (let i = 0; i < 32; i++) {
+        const drop = document.createElement("span");
+
+        drop.className = "rain-drop";
+
+        drop.style.left = Math.random() * 100 + "%";
+        drop.style.animationDelay = Math.random() * 0.8 + "s";
+        drop.style.animationDuration =
+            (0.45 + Math.random() * 0.45) + "s";
+
+        rainContainer.appendChild(drop);
+    }
+}
+
+async function performAction() {
+
+    if (loading) return;
+
+    loading = true;
+
+    button.classList.add("is-loading");
+    button.disabled = true;
+
+    createRain();
+
+    try {
+        /*
+         * CONNECT YOUR DJANGO ACTION HERE.
+
+         * Example:
+         * const response = await fetch('/your-url/');
+         * const data = await response.json();
+         */
+
+        // Demo waiting time (replace with actual request)
+        await new Promise(resolve => setTimeout(resolve, 2500));
+
+    } catch (error) {
+        console.error("Request failed:", error);
+
+    } finally {
+        loading = false;
+
+        button.classList.remove("is-loading");
+        button.disabled = false;
+
+        rainContainer.innerHTML = "";
+    }
+}
+
+button.addEventListener("click", performAction);
+
+</script>
+
+</body>
+</html>

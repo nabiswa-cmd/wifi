@@ -16,7 +16,7 @@ class SystemSettings(models.Model):
     Deliberately a singleton (id is always 1). Every branding string the
     templates use comes from here, never hard-coded, per Section 4.
     """
-    business_name = models.CharField(max_length=100, default='NABISWA WIFI')
+    business_name = models.CharField(max_length=100, default='LOGIC ISP')
     logo = models.ImageField(upload_to='branding/', blank=True, null=True)
     phone_number = models.CharField(max_length=20, blank=True)
     email = models.EmailField(blank=True)
