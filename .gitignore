@@ -11,3 +11,7 @@ staticfiles/
 media/
 dummy.db
 .env_sever.example
+.env.save*
+nano.*.save
+venv/
+staticfiles/
