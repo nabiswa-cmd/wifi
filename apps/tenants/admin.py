@@ -56,7 +56,9 @@ class TenantMembershipInline(admin.TabularInline):
 
 @admin.register(Tenant)
 class TenantAdmin(admin.ModelAdmin):
-    list_display = ('name', 'slug', 'status', 'portal_domain', 'created_at')
+    list_display = (
+        'name', 'slug', 'status', 'platform_commission_percent', 'portal_domain', 'created_at',
+    )
     list_filter = ('status', 'country')
     search_fields = ('name', 'slug', 'primary_domain')
     inlines = [TenantMembershipInline]

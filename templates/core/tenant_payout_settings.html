@@ -8,7 +8,16 @@
   <p>
     Enter where LOGIC ISP should send your tenant's funds. The platform
     currently collects customer payments through its shared Daraja account
-    and settles with tenants manually. Automated B2C payouts are not enabled.
+    and settles with tenants manually. LOGIC ISP retains a
+    {{ platform_commission_percent }}% commission;
+    the main administrator records each transfer after it is sent. Automated
+    B2C payouts are not enabled.
+  </p>
+  <p>
+    Successful collections: {{ tenant.currency }} {{ settlement_summary.gross_collected|floatformat:2 }}<br>
+    LOGIC ISP commission: {{ tenant.currency }} {{ settlement_summary.platform_commission|floatformat:2 }}<br>
+    Amount settled: {{ tenant.currency }} {{ settlement_summary.settled|floatformat:2 }}<br>
+    Available for settlement: {{ tenant.currency }} {{ settlement_summary.outstanding|floatformat:2 }}
   </p>
 
   <form method="post">
@@ -32,5 +41,30 @@
     {% endfor %}
     <button class="btn" type="submit">Save settlement details</button>
   </form>
+</div>
+
+<div class="card" style="margin-top:20px;">
+  <h2>Settlement history</h2>
+  {% if settlements %}
+    <div style="overflow-x:auto;">
+      <table>
+        <thead>
+          <tr><th>Date</th><th>Amount</th><th>Method</th><th>Reference</th></tr>
+        </thead>
+        <tbody>
+          {% for settlement in settlements %}
+            <tr>
+              <td>{{ settlement.settled_at|date:"d M Y H:i" }}</td>
+              <td>{{ tenant.currency }} {{ settlement.amount_paid|floatformat:2 }}</td>
+              <td>{{ settlement.get_method_display }}</td>
+              <td>{{ settlement.transaction_reference|default:"—" }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p>No manual settlements have been recorded yet.</p>
+  {% endif %}
 </div>
 {% endblock %}

@@ -13,11 +13,50 @@
     </form>
     <hr>
     {% if google_oauth_enabled %}
+      <p>When you continue with Google, your Google profile photo can appear in your tenant admin portal.</p>
       <form method="post" action="{% url 'tenants:signup_google' %}">
         {% csrf_token %}
         {{ business_form.as_p }}
         <button class="btn" type="submit">Continue with Google</button>
       </form>
+      <form id="google-one-tap-signup-form" method="post" action="{% url 'tenants:google_one_tap' %}">
+        {% csrf_token %}
+        <input type="hidden" name="flow" value="signup">
+        <input type="hidden" name="credential" value="">
+        <input type="hidden" name="business_name" value="">
+      </form>
+      <div id="g_id_onload"
+           data-client_id="{{ google_client_id }}"
+           data-context="signup"
+           data-ux_mode="popup"
+           data-callback="handleGoogleOneTapSignup"
+           data-auto_prompt="true"
+           data-itp_support="true"
+           data-auto_select="true">
+      </div>
+      <div class="g_id_signin"
+           data-type="standard"
+           data-shape="pill"
+           data-theme="outline"
+           data-text="continue_with"
+           data-size="large"
+           data-logo_alignment="left">
+      </div>
+      <script src="https://accounts.google.com/gsi/client" async defer></script>
+      <script>
+        function handleGoogleOneTapSignup(response) {
+          var googleForm = document.getElementById('google-one-tap-signup-form');
+          var businessInput = document.getElementById('google-business-name');
+          googleForm.elements['credential'].value = response.credential || '';
+          googleForm.elements['business_name'].value = businessInput ? businessInput.value.trim() : '';
+          if (googleForm.elements['business_name'].value) {
+            googleForm.submit();
+          } else {
+            businessInput && businessInput.focus();
+            alert('Enter your business or ISP name before continuing with Google.');
+          }
+        }
+      </script>
     {% else %}
       <p>Google signup will be available when the platform administrator configures Google OAuth.</p>
     {% endif %}

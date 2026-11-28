@@ -73,6 +73,14 @@
     <div class="admin-topbar">
       <button class="admin-hamburger" id="adminHamburger" type="button" aria-label="Menu">&#9776;</button>
       <div class="admin-topbar-title">{% block admin_title %}Admin{% endblock %}</div>
+      <a class="admin-profile-link" href="{% url 'core:my_account' %}" aria-label="My account for {{ request.user.get_full_name|default:request.user.email }}">
+        {% if request.user.google_picture_url %}
+          <img class="admin-profile-avatar" src="{{ request.user.google_picture_url }}" alt="" referrerpolicy="no-referrer">
+        {% else %}
+          <span class="admin-profile-avatar admin-profile-initial" aria-hidden="true">{{ request.user.get_full_name|default:request.user.email|first|upper }}</span>
+        {% endif %}
+        <span>{{ request.user.get_full_name|default:request.user.email|default:request.user.username }}</span>
+      </a>
     </div>
     <div class="admin-content">
       {% block admin_content %}{% endblock %}
@@ -134,6 +142,9 @@
   }
   .admin-hamburger { display: none; background: none; border: none; font-size: 1.3rem; cursor: pointer; color: var(--color-text); padding: 4px 6px; }
   .admin-topbar-title { font-weight: 700; }
+  .admin-profile-link { display:flex;align-items:center;gap:8px;margin-left:auto;color:var(--color-text);text-decoration:none;font-size:.85rem;font-weight:600; }
+  .admin-profile-avatar { width:34px;height:34px;border-radius:50%;object-fit:cover;border:1px solid var(--color-border); }
+  .admin-profile-initial { display:flex;align-items:center;justify-content:center;background:var(--color-primary);color:var(--color-on-primary); }
   .admin-content { padding: 14px; max-width: 100%; }
   .admin-content .card { padding: 12px 14px; }
   .admin-content .grid { gap: 10px; padding: 0 0 14px; }

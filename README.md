@@ -12,15 +12,21 @@ PPPoE workflows, and tenant-specific administration.
   finance, and router operations, with role-based staff access and audit logs.
 - Customer M-Pesa STK collection uses the shared platform Daraja account.
   Callbacks are routed through the tenant hostname that initiated payment.
-- Platform admins can save encrypted per-tenant Daraja credentials for later
-  use. Tenant Admins can save encrypted settlement details; transfers are
-  manual and automated B2C payouts are not enabled.
+- Customer collections go to the central LogicISPWallet Daraja account.
+  Platform admins can save encrypted per-tenant Daraja credentials for later
+  use. The platform commission defaults to 5% (configurable per tenant), and
+  tenant settlement destinations are encrypted; manual transfers are recorded
+  by a platform admin and automated B2C payouts are not enabled.
 - Router setup provides a reviewable RouterOS 6/7 configuration preview for
   Hotspot, PPPoE, or both. It does not apply commands automatically.
-- A separate on-site agent per router polls authenticated jobs over HTTPS,
-  applies supported Hotspot/PPPoE account operations on the LAN, and reports
-  job results and router status. PPPoE credentials are released to customers
-  only after the agent confirms provisioning.
+- Routers can use central RADIUS over a private WireGuard (RouterOS 7) or
+  L2TP/IPsec (RouterOS 6) tunnel, with tenant-scoped authentication,
+  accounting, expiry enforcement, and agent-free Hotspot MAC authentication.
+  A management command exports private FreeRADIUS clients and VPN peer
+  configuration for VPS operators to apply.
+- The legacy on-site agent remains supported as a fallback. It polls
+  authenticated jobs over HTTPS, applies Hotspot/PPPoE account operations on
+  the LAN, and reports job results and router status.
 - The billing engine, customer and staff portals, vouchers, loyalty, reports,
   and light/dark themes are implemented in the Django application.
 
@@ -28,10 +34,10 @@ PPPoE workflows, and tenant-specific administration.
 
 The codebase is suitable for local tenant-onboarding tests. A production
 launch still requires a purchased domain, wildcard DNS and TLS, a configured
-VPS, shared Daraja credentials, and a physical MikroTik router with the
-on-site agent installed and tested. The setup preview must be reviewed and
-backed up before applying it to an existing router. No live Safaricom,
-domain, VPS, or RouterOS connectivity is verified by the local test suite.
+VPS, shared Daraja credentials, configured FreeRADIUS/VPN services, and a
+physical MikroTik router. The setup preview must be reviewed and backed up
+before applying it to an existing router. No live Safaricom, domain, VPS,
+RADIUS, VPN, or RouterOS connectivity is verified by the local test suite.
 
 ## Running locally
 
@@ -78,7 +84,9 @@ systemd-managed web and worker services. The platform domain uses
 [DEPLOY.md](DEPLOY.md) for DNS, TLS, tenant admin onboarding, service units,
 and backups.
 
-The MikroTik agent remains a separate on-site process near the router; see
-[agent/README.md](agent/README.md). Tenant onboarding can be tested locally
-with a configured `PLATFORM_BASE_DOMAIN` and wildcard hosts before the
-production domain and VPS are ready.
+Central RADIUS configuration and production firewall requirements are
+described in [DEPLOY.md](DEPLOY.md). The optional legacy MikroTik agent remains
+a separate on-site process near the router; see [agent/README.md](agent/README.md).
+Tenant onboarding can be tested locally with a configured
+`PLATFORM_BASE_DOMAIN` and wildcard hosts before the production domain and VPS
+are ready.

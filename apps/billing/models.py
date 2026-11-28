@@ -7,7 +7,7 @@ Hard rule encoded here: subscriptions are activated only after confirmed
 payment success, never from the STK-push-initiation view or client-reported
 status.
 """
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from decimal import Decimal
 
@@ -16,6 +16,7 @@ from django.db import models
 from django.utils import timezone
 from apps.tenants.managers import TenantScopedManager
 from apps.tenants.context import get_current_tenant
+from apps.tenants.fields import EncryptedTextField
 from apps.tenants.models import TenantOwnedModel, TenantScopedModel
 from apps.mikrotik.credentials import access_token_hash, new_access_token
 
@@ -57,6 +58,9 @@ class Payment(TenantScopedModel):
     transaction_timestamp = models.DateTimeField(blank=True, null=True)
 
     status = models.CharField(max_length=15, choices=Status.choices, default=Status.PENDING, db_index=True)
+    platform_commission_percent = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('5.00'))
+    platform_commission_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    tenant_net_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     raw_callback_payload = models.JSONField(blank=True, null=True)
     access_token_hash = models.CharField(max_length=64, blank=True)
 
@@ -86,12 +90,61 @@ class Payment(TenantScopedModel):
         """
         if self.status == self.Status.SUCCESS:
             return  # already processed  no-op, not an error
+        tenant = self.tenant
+        commission_percent = tenant.platform_commission_percent
+        commission_amount = (
+            self.amount * commission_percent / Decimal('100')
+        ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
         self.status = self.Status.SUCCESS
+        self.platform_commission_percent = commission_percent
+        self.platform_commission_amount = commission_amount
+        self.tenant_net_amount = self.amount - commission_amount
         self.mpesa_receipt_number = receipt
         self.transaction_timestamp = transaction_time
         self.raw_callback_payload = raw_payload
         self.save(update_fields=['status', 'mpesa_receipt_number', 'transaction_timestamp',
-                                  'raw_callback_payload', 'updated_at'])
+                                  'raw_callback_payload', 'platform_commission_percent',
+                                  'platform_commission_amount', 'tenant_net_amount', 'updated_at'])
+
+
+class TenantSettlement(TenantOwnedModel):
+    class Method(models.TextChoices):
+        MPESA = 'MPESA', 'M-Pesa'
+        BANK = 'BANK', 'Bank transfer'
+        OTHER = 'OTHER', 'Other'
+
+    amount_paid = models.DecimalField(max_digits=14, decimal_places=2)
+    gross_collected = models.DecimalField(max_digits=14, decimal_places=2)
+    platform_commission = models.DecimalField(max_digits=14, decimal_places=2)
+    tenant_amount_due = models.DecimalField(max_digits=14, decimal_places=2)
+    method = models.CharField(max_length=8, choices=Method.choices)
+    recipient_name = models.CharField(max_length=150, blank=True)
+    destination = EncryptedTextField(blank=True)
+    bank_name = models.CharField(max_length=100, blank=True)
+    transaction_reference = models.CharField(max_length=64, blank=True)
+    note = models.CharField(max_length=255, blank=True)
+    settled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='+',
+    )
+    settled_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        db_table = 'billing_tenantsettlement'
+        ordering = ['-settled_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['tenant', 'transaction_reference'],
+                condition=~models.Q(transaction_reference=''),
+                name='unique_tenant_settlement_reference',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.tenant} settlement {self.amount_paid} ({self.settled_at:%Y-%m-%d})'
 
 
 class Subscription(TenantScopedModel):
@@ -173,7 +226,7 @@ class Subscription(TenantScopedModel):
                         service.unbypass_mac(session.mac_address)
                 except MikroTikConnectionError as exc:
                     logger.warning(
-                        'Could not queue disable/unbypass for subscription %s, '
+                        'Could not apply router cleanup for subscription %s, '
                         'device %s: %s', self.id, session.mikrotik_username or session.mac_address, exc,
                     )
             session.status = InternetSession.Status.CLOSED

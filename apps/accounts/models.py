@@ -19,6 +19,7 @@ class User(AbstractUser):
     """
     phone_number = models.CharField(max_length=20, blank=True, db_index=True)
     is_staff_account = models.BooleanField(default=False)
+    google_picture_url = models.URLField(max_length=500, blank=True)
 
     class Meta:
         db_table = 'accounts_user'

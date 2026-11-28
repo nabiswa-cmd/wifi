@@ -127,6 +127,7 @@ class RouterSetupConfigurationTests(TestCase):
         self.router.use_ssl = True
         setup = MikroTikSetup(
             router=self.router,
+            access_backend=MikroTikSetup.AccessBackend.AGENT,
             wan_interface='ether1',
             lan_interface='ether2',
             service_mode=MikroTikSetup.ServiceMode.BOTH,
@@ -144,6 +145,7 @@ class RouterSetupConfigurationTests(TestCase):
         form = MikroTikSetupForm(data={
             'routeros_version': '7',
             'service_mode': 'HOTSPOT',
+            'access_backend': 'AGENT',
             'wan_mode': 'DHCP',
             'wan_interface': 'ether1; /system reset',
             'lan_interface': 'ether1',
@@ -163,6 +165,7 @@ class RouterSetupConfigurationTests(TestCase):
         form = MikroTikSetupForm(data={
             'routeros_version': '7',
             'service_mode': 'HOTSPOT',
+            'access_backend': 'AGENT',
             'wan_mode': 'DHCP',
             'wan_interface': 'ether1',
             'lan_interface': 'ether2',
@@ -244,6 +247,7 @@ class RouterSetupPageTests(TestCase):
             'is_active': 'on',
             'routeros_version': '7',
             'service_mode': 'HOTSPOT',
+            'access_backend': 'AGENT',
             'wan_mode': 'DHCP',
             'wan_interface': 'ether1',
             'wan_address': '',
@@ -259,6 +263,18 @@ class RouterSetupPageTests(TestCase):
             'pppoe_local_address': '10.30.0.1/24',
         }
 
+    def test_new_router_setup_defaults_to_central_radius_without_agent_fields(self):
+        response = self.client.get(reverse('core:router_setup'), **self.host)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.context['setup_form']['access_backend'].value(),
+            MikroTikSetup.AccessBackend.RADIUS,
+        )
+        self.assertFalse(response.context['router_form'].fields['host'].required)
+        self.assertContains(response, 'Central RADIUS is the recommended setup')
+        self.assertContains(response, 'No PC agent is installed')
+
     def test_router_create_shows_one_time_token_and_safe_preview(self):
         response = self.client.post(
             reverse('core:router_setup'), data=self._form_data(), **self.host,
@@ -271,6 +287,32 @@ class RouterSetupPageTests(TestCase):
         self.assertContains(response, 'MIKROTIK_HOST=192.0.2.20')
         self.assertContains(response, '/ip hotspot add')
         self.assertNotContains(response, 'router-secret')
+
+    @override_settings(
+        MIKROTIK_RADIUS_API_TOKEN='test-radius-api-token',
+        MIKROTIK_RADIUS_SERVER_IP='10.77.0.1',
+        MIKROTIK_VPN_ENDPOINT='vpn.example.test',
+        MIKROTIK_VPN_SUBNET='10.77.0.0/16',
+        MIKROTIK_WIREGUARD_PUBLIC_KEY='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+        MIKROTIK_WIREGUARD_PORT=51820,
+    )
+    def test_radius_router_setup_needs_no_lan_agent_credentials(self):
+        data = self._form_data()
+        data.update({'access_backend': 'RADIUS'})
+        data.pop('host')
+        data.pop('username')
+        data.pop('password')
+
+        response = self.client.post(reverse('core:router_setup'), data=data, **self.host)
+
+        self.assertEqual(response.status_code, 200)
+        router = MikroTikRouter.objects.get(name='Wizard Router')
+        self.assertEqual(router.host, '')
+        self.assertEqual(router.username, '')
+        self.assertFalse(router.agent_token_hash)
+        self.assertTrue(router.radius_shared_secret)
+        self.assertIn('/interface wireguard add', response.context['setup_script'])
+        self.assertFalse(response.context['agent_token'])
 
     def test_api_port_out_of_range_is_rejected(self):
         data = self._form_data()

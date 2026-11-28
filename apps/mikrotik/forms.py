@@ -2,6 +2,7 @@ import ipaddress
 import re
 
 from django import forms
+from django.conf import settings
 from django.core.exceptions import ValidationError
 
 from .models import MikroTikRouter, MikroTikSetup
@@ -34,15 +35,24 @@ class MikroTikRouterForm(forms.ModelForm):
         model = MikroTikRouter
         fields = ('name', 'host', 'api_port', 'username', 'password', 'use_ssl', 'is_active')
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, access_backend=None, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields['host'].help_text = 'LAN-reachable IP address or hostname for the on-site agent.'
-        self.fields['api_port'].help_text = 'Must match the RouterOS API service port; defaults are 8728 (API) and 8729 (API-SSL).'
-        self.fields['username'].help_text = (
-            'Use an existing dedicated RouterOS account with read, write, and api policies. The setup preview '
-            'enables the API service but does not create or change router users.'
+        self.access_backend = (
+            access_backend
+            or self.data.get('access_backend')
+            or MikroTikSetup.AccessBackend.RADIUS
         )
-        self.fields['use_ssl'].help_text = 'Use API-SSL only if the RouterOS API-SSL service and certificate are configured.'
+        radius_mode = self.access_backend == MikroTikSetup.AccessBackend.RADIUS
+        self.fields['host'].required = not radius_mode
+        self.fields['username'].required = not radius_mode
+        self.fields['password'].required = not radius_mode and not self.instance.pk
+        self.fields['host'].help_text = 'Legacy agent only; central RADIUS uses the private VPN tunnel.'
+        self.fields['api_port'].help_text = 'Legacy agent only: defaults are 8728 (API) and 8729 (API-SSL).'
+        self.fields['username'].help_text = (
+            'Legacy agent only. Use a dedicated RouterOS account with read, write, and api policies. The preview '
+            'does not create or change router users.'
+        )
+        self.fields['use_ssl'].help_text = 'Legacy agent only; use API-SSL only when its service and certificate are configured.'
 
     def clean(self):
         cleaned = super().clean()
@@ -51,15 +61,20 @@ class MikroTikRouterForm(forms.ModelForm):
         cleaned['host'] = host
         if any(character in name for character in ('\r', '\n', '\0')):
             self.add_error('name', 'Router name cannot contain line breaks or null characters.')
-        if not SAFE_ROUTER_HOST.fullmatch(host):
+        radius_mode = self.access_backend == MikroTikSetup.AccessBackend.RADIUS
+        if host and not SAFE_ROUTER_HOST.fullmatch(host):
             self.add_error('host', 'Enter a valid IP address or hostname without a scheme, port, or path.')
+        elif not host and not radius_mode:
+            self.add_error('host', 'Enter the router LAN address for the on-site agent.')
         api_port = cleaned.get('api_port')
         if api_port is not None and not 1 <= api_port <= 65535:
             self.add_error('api_port', 'Enter a TCP port from 1 to 65535.')
         username = cleaned.get('username', '')
-        if not SAFE_ROUTEROS_NAME.fullmatch(username):
+        if username and not SAFE_ROUTEROS_NAME.fullmatch(username):
             self.add_error('username', 'Use a valid RouterOS username (letters, numbers, dot, dash, underscore, or colon).')
-        if not self.instance.pk and not cleaned.get('password'):
+        elif not username and not radius_mode:
+            self.add_error('username', 'Enter the RouterOS API username for the on-site agent.')
+        if not radius_mode and not self.instance.pk and not cleaned.get('password'):
             self.add_error('password', 'Enter the router API password.')
         return cleaned
 
@@ -87,6 +102,28 @@ class MikroTikSetupForm(forms.ModelForm):
 
     def clean(self):
         cleaned = super().clean()
+        if cleaned.get('access_backend') == MikroTikSetup.AccessBackend.RADIUS:
+            required = (
+                settings.MIKROTIK_RADIUS_API_TOKEN,
+                settings.MIKROTIK_RADIUS_SERVER_IP,
+                settings.MIKROTIK_VPN_ENDPOINT,
+            )
+            if not all(required):
+                self.add_error(
+                    'access_backend',
+                    'Central RADIUS is not ready. Configure the private RADIUS API token, server IP, and VPN endpoint on the VPS.',
+                )
+            version = cleaned.get('routeros_version')
+            if version == MikroTikSetup.RouterOSVersion.V7 and not settings.MIKROTIK_WIREGUARD_PUBLIC_KEY:
+                self.add_error(
+                    'access_backend',
+                    'Configure the WireGuard server public key on the VPS before selecting RouterOS 7 RADIUS.',
+                )
+            if version == MikroTikSetup.RouterOSVersion.V6 and not settings.MIKROTIK_V6_IPSEC_SECRET:
+                self.add_error(
+                    'access_backend',
+                    'Configure the L2TP/IPsec server secret on the VPS before selecting RouterOS 6 RADIUS.',
+                )
         wan = cleaned.get('wan_interface', '').strip()
         lan = cleaned.get('lan_interface', '').strip()
         bridge = cleaned.get('bridge_name', '').strip()

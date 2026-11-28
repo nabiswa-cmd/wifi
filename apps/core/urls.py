@@ -1,5 +1,8 @@
 from django.urls import path
-from apps.mikrotik.views import download_router_agent, router_setup, rotate_router_agent_token
+from apps.mikrotik.views import (
+    download_router_agent, download_router_hotspot_login, router_setup,
+    rotate_router_agent_token,
+)
 from . import views
 
 app_name = 'core'
@@ -29,6 +32,7 @@ urlpatterns = [
     path('connections/', views.connections, name='connections'),
     path('routers/', router_setup, name='router_setup'),
     path('routers/agent/download/', download_router_agent, name='download_router_agent'),
+    path('routers/<int:router_id>/hotspot-login/', download_router_hotspot_login, name='download_router_hotspot_login'),
     path('routers/<int:router_id>/rotate-agent-token/', rotate_router_agent_token, name='rotate_router_agent_token'),
     path('connections/<int:subscription_id>/connect/', views.connection_connect, name='connection_connect'),
     path('connections/<int:subscription_id>/disconnect/', views.connection_disconnect, name='connection_disconnect'),

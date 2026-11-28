@@ -1,4 +1,12 @@
-# LOGIC ISP MikroTik agent
+# LOGIC ISP legacy MikroTik agent
+
+> **This guide is only for the optional legacy on-site agent.** New router
+> setups should use central RADIUS; that path requires no computer on the
+> router's LAN and no agent installation. Configure the VPS services first
+> using the central RADIUS prerequisites in [DEPLOY.md](../DEPLOY.md), then
+> select **Central RADIUS** on the tenant router setup page and paste the
+> generated commands in Winbox. Follow the rest of this guide only if you
+> explicitly select the legacy agent backend.
 
 The on-site agent runs on a computer that can reach one MikroTik router over
 the LAN. It polls the Django API for jobs, runs those jobs against its

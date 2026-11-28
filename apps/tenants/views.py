@@ -5,7 +5,7 @@ import secrets
 import smtplib
 import time
 from datetime import timedelta
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import requests
 from django.conf import settings
@@ -43,6 +43,24 @@ RESERVED_TENANT_SLUGS = {
 }
 
 
+def _trusted_google_picture_url(value):
+    if not isinstance(value, str) or not value:
+        return ''
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return ''
+    hostname = (parsed.hostname or '').lower()
+    if (
+        parsed.scheme != 'https'
+        or parsed.username
+        or parsed.password
+        or not (hostname == 'googleusercontent.com' or hostname.endswith('.googleusercontent.com'))
+    ):
+        return ''
+    return value[:500]
+
+
 def _google_oauth_enabled():
     return bool(settings.GOOGLE_OAUTH_CLIENT_ID and settings.GOOGLE_OAUTH_CLIENT_SECRET)
 
@@ -52,6 +70,7 @@ def _google_flow_error(request, flow_state, message, status=400):
         return render(request, 'core/login.html', {
             'error': message,
             'google_oauth_enabled': _google_oauth_enabled(),
+            'google_client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
         }, status=status)
     return _signup_page(request, error=message, status=status)
 
@@ -61,6 +80,7 @@ def _signup_page(request, form=None, business_form=None, error='', status=200):
         'form': form or TenantSignupForm(),
         'business_form': business_form or TenantBusinessNameForm(),
         'google_oauth_enabled': _google_oauth_enabled(),
+        'google_client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
         'error': error,
     }, status=status)
 
@@ -91,7 +111,13 @@ def _tenant_slug_for_name(name):
     return candidate
 
 
-def _create_tenant_owner(email, owner_name, business_name, password_hash=None):
+def _create_tenant_owner(
+    email,
+    owner_name,
+    business_name,
+    password_hash=None,
+    google_picture_url='',
+):
     if not settings.PLATFORM_BASE_DOMAIN:
         raise RuntimeError('PLATFORM_BASE_DOMAIN must be configured before tenant signup is enabled.')
 
@@ -116,6 +142,7 @@ def _create_tenant_owner(email, owner_name, business_name, password_hash=None):
                 first_name=names[0] if names else '',
                 last_name=names[1] if len(names) > 1 else '',
                 is_staff_account=True,
+                google_picture_url=_trusted_google_picture_url(google_picture_url),
             )
             if password_hash:
                 owner.password = password_hash
@@ -372,6 +399,7 @@ def _begin_google_auth(request, flow, tenant_slug='', business_name=''):
         return render(request, 'core/login.html', {
             'error': 'Google sign-in is not configured yet.',
             'google_oauth_enabled': False,
+            'google_client_id': '',
         }, status=503)
     if flow == 'signup' and not _email_delivery_available():
         return _signup_page(
@@ -389,6 +417,7 @@ def _begin_google_auth(request, flow, tenant_slug='', business_name=''):
         return render(request, 'core/login.html', {
             'error': 'Google sign-in is unavailable until the platform domain is configured.',
             'google_oauth_enabled': False,
+            'google_client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
         }, status=503)
 
     state = secrets.token_urlsafe(32)
@@ -434,6 +463,168 @@ def signup_with_google(request):
         flow='signup',
         business_name=form.cleaned_data['business_name'].strip(),
     )
+
+
+def _verify_google_one_tap_credential(credential):
+    response = requests.get(
+        'https://oauth2.googleapis.com/tokeninfo',
+        params={'id_token': credential},
+        timeout=(3, 10),
+    )
+    response.raise_for_status()
+    profile = response.json()
+    if not isinstance(profile, dict):
+        raise ValueError('Google returned an invalid One Tap credential.')
+
+    expires_at = profile.get('exp')
+    email_verified = profile.get('email_verified')
+    if profile.get('aud') != settings.GOOGLE_OAUTH_CLIENT_ID:
+        raise ValueError('The One Tap credential has the wrong audience.')
+    if profile.get('iss') not in ('accounts.google.com', 'https://accounts.google.com'):
+        raise ValueError('The One Tap credential has the wrong issuer.')
+    if not isinstance(expires_at, (int, str)):
+        raise ValueError('The One Tap credential has no expiry.')
+    try:
+        expires_at = int(expires_at)
+    except (TypeError, ValueError):
+        raise ValueError('The One Tap credential has an invalid expiry.') from None
+    if expires_at <= int(time.time()):
+        raise ValueError('The One Tap credential has expired.')
+    if email_verified not in (True, 'true', 'True'):
+        raise ValueError('Google did not verify the One Tap email.')
+
+    email = profile.get('email')
+    name = profile.get('name') or profile.get('given_name') or ''
+    if not isinstance(email, str) or not email.strip():
+        raise ValueError('Google returned no verified email.')
+    return (
+        email.strip().lower(),
+        str(name).strip() or email.strip(),
+        _trusted_google_picture_url(profile.get('picture', '')),
+    )
+
+
+@require_POST
+def google_one_tap(request):
+    if not _google_oauth_enabled():
+        if request.POST.get('flow') == 'login':
+            return render(request, 'core/login.html', {
+                'error': 'Google One Tap is not configured yet.',
+                'google_oauth_enabled': False,
+                'google_client_id': '',
+            }, status=503)
+        return _signup_page(
+            request,
+            error='Google One Tap is not configured yet.',
+            status=503,
+        )
+
+    credential = request.POST.get('credential', '').strip()
+    if not credential:
+        if request.POST.get('flow') == 'login':
+            return render(request, 'core/login.html', {
+                'error': 'Google One Tap did not provide a credential.',
+                'google_oauth_enabled': True,
+                'google_client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
+            }, status=400)
+        return _signup_page(request, error='Google One Tap did not provide a credential.', status=400)
+
+    try:
+        email, owner_name, picture_url = _verify_google_one_tap_credential(credential)
+    except ValueError as error:
+        logger.info('Google One Tap credential was rejected: %s', error)
+        if request.POST.get('flow') == 'login':
+            return render(request, 'core/login.html', {
+                'error': 'Google could not verify this account. Please try again.',
+                'google_oauth_enabled': True,
+                'google_client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
+            }, status=400)
+        return _signup_page(
+            request,
+            error='Google could not verify this account. Please try again.',
+            status=400,
+        )
+    except requests.RequestException:
+        logger.exception('Google One Tap verification request failed')
+        if request.POST.get('flow') == 'login':
+            return render(request, 'core/login.html', {
+                'error': 'Google is temporarily unavailable. Please try again.',
+                'google_oauth_enabled': True,
+                'google_client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
+            }, status=502)
+        return _signup_page(
+            request,
+            error='Google is temporarily unavailable. Please try again.',
+            status=502,
+        )
+
+    if request.POST.get('flow') == 'signup':
+        business_name = request.POST.get('business_name', '').strip()
+        if not business_name:
+            return _signup_page(
+                request,
+                error='Enter your business or ISP name before continuing with Google.',
+                status=400,
+            )
+        if not settings.PLATFORM_BASE_DOMAIN:
+            return _signup_page(
+                request,
+                error='Tenant signup is unavailable until the platform domain is configured.',
+                status=503,
+            )
+        if not _email_delivery_available():
+            return _signup_page(
+                request,
+                error='Email delivery must be configured before a tenant can be created.',
+                status=503,
+            )
+        try:
+            tenant, owner = _create_tenant_owner(
+                email,
+                owner_name,
+                business_name,
+                google_picture_url=picture_url,
+            )
+        except ValueError:
+            return _signup_page(
+                request,
+                error='This email already has an account. Sign in to your existing tenant instead.',
+                status=400,
+            )
+        login(request, owner, backend='django.contrib.auth.backends.ModelBackend')
+        try:
+            _send_tenant_welcome(request, tenant, owner)
+        except (OSError, smtplib.SMTPException):
+            logger.exception('Could not send tenant welcome email to %s', owner.email)
+        return redirect(_tenant_dashboard_url(request, tenant))
+
+    tenant = getattr(request, 'tenant', None)
+    if tenant is None:
+        return render(request, 'core/login.html', {
+            'error': 'Tenant portal not found.',
+            'google_oauth_enabled': True,
+            'google_client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
+        }, status=404)
+    user = User._base_manager.filter(email__iexact=email, is_staff_account=True).first()
+    if (
+        tenant.status not in (Tenant.Status.TRIAL, Tenant.Status.ACTIVE)
+        or user is None
+        or not TenantMembership.objects.filter(
+            tenant=tenant,
+            user=user,
+            is_active=True,
+        ).exists()
+    ):
+        return render(request, 'core/login.html', {
+            'error': 'This Google account does not have access to this tenant portal.',
+            'google_oauth_enabled': True,
+            'google_client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
+        }, status=403)
+    login(request, user, backend='django.contrib.auth.backends.ModelBackend')
+    if picture_url and user.google_picture_url != picture_url:
+        user.google_picture_url = picture_url
+        user.save(update_fields=['google_picture_url'])
+    return redirect(_tenant_dashboard_url(request, tenant))
 
 
 @require_GET
@@ -482,7 +673,11 @@ def _google_userinfo(request, code, code_verifier):
     name = profile.get('name')
     if not isinstance(email, str) or not email.strip() or not isinstance(name, str):
         raise ValueError('Google returned an incomplete profile.')
-    return email.strip().lower(), name.strip()
+    return (
+        email.strip().lower(),
+        name.strip(),
+        _trusted_google_picture_url(profile.get('picture', '')),
+    )
 
 
 @require_GET
@@ -518,7 +713,7 @@ def google_callback(request):
             'Google did not complete sign-in. Please try again.',
         )
     try:
-        email, owner_name = _google_userinfo(request, code, code_verifier)
+        email, owner_name, picture_url = _google_userinfo(request, code, code_verifier)
     except ValueError as error:
         logger.info('Google OAuth profile was rejected: %s', error)
         return _google_flow_error(
@@ -540,7 +735,12 @@ def google_callback(request):
         if not business_name:
             return _signup_page(request, error='Enter your business name and try Google signup again.', status=400)
         try:
-            tenant, owner = _create_tenant_owner(email, owner_name, business_name)
+            tenant, owner = _create_tenant_owner(
+                email,
+                owner_name,
+                business_name,
+                google_picture_url=picture_url,
+            )
         except ValueError:
             return _signup_page(
                 request,
@@ -577,6 +777,10 @@ def google_callback(request):
         return render(request, 'core/login.html', {
             'error': 'This Google account does not have access to this tenant portal.',
             'google_oauth_enabled': _google_oauth_enabled(),
+            'google_client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
         }, status=403)
     login(request, user, backend='django.contrib.auth.backends.ModelBackend')
+    if picture_url and user.google_picture_url != picture_url:
+        user.google_picture_url = picture_url
+        user.save(update_fields=['google_picture_url'])
     return redirect(_tenant_dashboard_url(request, tenant))

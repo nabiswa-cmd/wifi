@@ -8,7 +8,11 @@ from .models import TenantDarajaSettings, TenantPayoutProfile
 
 
 class TenantBusinessNameForm(forms.Form):
-    business_name = forms.CharField(max_length=150, label='Business or ISP name')
+    business_name = forms.CharField(
+        max_length=150,
+        label='Business or ISP name',
+        widget=forms.TextInput(attrs={'id': 'google-business-name'}),
+    )
 
 
 class TenantSignupForm(forms.Form):

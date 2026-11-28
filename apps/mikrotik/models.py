@@ -6,11 +6,13 @@ isn't reachable, connection_status just says so.
 from decimal import Decimal
 import hashlib
 import secrets
+import uuid
 
 from django.conf import settings
 from django.db import models
 
 from apps.tenants.managers import TenantScopedManager
+from apps.tenants.fields import EncryptedTextField
 from apps.tenants.models import TenantOwnedModel, TenantScopedModel
 
 
@@ -27,14 +29,23 @@ class MikroTikRouter(TenantScopedModel):
     tenant = models.ForeignKey(
         'tenants.Tenant', on_delete=models.PROTECT, related_name='routers', default=1,
     )
-    host = models.CharField(max_length=255, help_text='IP address or hostname')
+    host = models.CharField(max_length=255, blank=True, help_text='IP address or hostname')
     api_port = models.PositiveIntegerField(default=8728)
-    username = models.CharField(max_length=100)
+    username = models.CharField(max_length=100, blank=True)
     # Never exposed to any serializer that reaches the frontend (Section 14).
-    password = models.CharField(max_length=255)
+    password = models.CharField(max_length=255, blank=True)
     agent_token_hash = models.CharField(max_length=64, blank=True, null=True, unique=True)
     use_ssl = models.BooleanField(default=False, help_text='Use the encrypted API port (normally 8729)')
     is_active = models.BooleanField(default=True)
+    radius_nas_identifier = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    radius_shared_secret = EncryptedTextField(blank=True)
+    radius_hotspot_password = EncryptedTextField(blank=True)
+    radius_vpn_address = models.GenericIPAddressField(blank=True, null=True, unique=True, protocol='IPv4')
+    radius_vpn_username = models.CharField(max_length=100, blank=True)
+    radius_vpn_password = EncryptedTextField(blank=True)
+    radius_wireguard_private_key = EncryptedTextField(blank=True)
+    radius_wireguard_public_key = models.CharField(max_length=64, blank=True)
+    last_radius_activity_at = models.DateTimeField(blank=True, null=True)
 
     last_connection_status = models.CharField(
         max_length=20, choices=ConnectionStatus.choices, default=ConnectionStatus.UNKNOWN
@@ -82,9 +93,14 @@ class MikroTikSetup(TenantOwnedModel):
         PPPOE = 'PPPOE', 'PPPoE'
         BOTH = 'BOTH', 'Hotspot and PPPoE'
 
+    class AccessBackend(models.TextChoices):
+        RADIUS = 'RADIUS', 'Central RADIUS (recommended; no PC agent)'
+        AGENT = 'AGENT', 'Legacy on-site agent (optional fallback)'
+
     router = models.OneToOneField(MikroTikRouter, on_delete=models.CASCADE, related_name='setup')
     routeros_version = models.CharField(max_length=1, choices=RouterOSVersion.choices, default=RouterOSVersion.V7)
     service_mode = models.CharField(max_length=10, choices=ServiceMode.choices, default=ServiceMode.HOTSPOT)
+    access_backend = models.CharField(max_length=8, choices=AccessBackend.choices, default=AccessBackend.RADIUS)
     wan_mode = models.CharField(max_length=6, choices=WanMode.choices, default=WanMode.DHCP)
     wan_interface = models.CharField(max_length=64)
     wan_address = models.CharField(max_length=32, blank=True)
@@ -179,6 +195,39 @@ class MikroTikJob(TenantOwnedModel):
         return f'{self.job_type} ({self.status}) @ {self.router.name}'
 
 
+class MikroTikRadiusAccount(TenantOwnedModel):
+    class ServiceType(models.TextChoices):
+        HOTSPOT = 'HOTSPOT', 'Hotspot'
+        PPPOE = 'PPPOE', 'PPPoE'
+
+    router = models.ForeignKey(MikroTikRouter, on_delete=models.CASCADE, related_name='radius_accounts')
+    service_type = models.CharField(max_length=8, choices=ServiceType.choices)
+    username = models.CharField(max_length=100)
+    password = EncryptedTextField()
+    subscription = models.ForeignKey(
+        'billing.Subscription', on_delete=models.CASCADE, related_name='radius_accounts',
+    )
+    profile_name = models.CharField(max_length=100, blank=True)
+    rate_limit = models.CharField(max_length=50, blank=True)
+    expires_at = models.DateTimeField(db_index=True)
+    is_enabled = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'mikrotik_radiusaccount'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['router', 'service_type', 'username'],
+                name='unique_router_radius_account',
+            ),
+        ]
+        indexes = [models.Index(fields=['router', 'is_enabled', 'expires_at'])]
+
+    def __str__(self):
+        return f'{self.username} ({self.service_type}) @ {self.router.name}'
+
+
 class InternetSession(TenantOwnedModel):
     """
     Database record of a session. Deliberately separate from whatever
@@ -203,6 +252,7 @@ class InternetSession(TenantOwnedModel):
     )
     router = models.ForeignKey(MikroTikRouter, on_delete=models.SET_NULL, null=True, related_name='sessions')
 
+    radius_session_id = models.CharField(max_length=128, blank=True)
     mikrotik_username = models.CharField(max_length=64, blank=True)
     ip_address = models.GenericIPAddressField(blank=True, null=True)
     mac_address = models.CharField(max_length=17, blank=True)
@@ -228,6 +278,13 @@ class InternetSession(TenantOwnedModel):
     class Meta:
         db_table = 'mikrotik_internetsession'
         indexes = [models.Index(fields=['status'])]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['router', 'radius_session_id'],
+                condition=~models.Q(radius_session_id=''),
+                name='unique_router_radius_session',
+            ),
+        ]
 
     def __str__(self):
         return f'{self.customer} session ({self.status})'

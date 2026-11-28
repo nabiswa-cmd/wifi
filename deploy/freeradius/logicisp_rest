@@ -1,0 +1,17 @@
+rest logicisp_rest {
+    connect_uri = "https://example.com"
+
+    authorize {
+        uri = "${..connect_uri}/api/mikrotik/radius/%{client:shortname}/authorize/"
+        method = "post"
+        body = "json"
+        timeout = 3.0
+    }
+
+    accounting {
+        uri = "${..connect_uri}/api/mikrotik/radius/%{client:shortname}/accounting/"
+        method = "post"
+        body = "json"
+        timeout = 3.0
+    }
+}

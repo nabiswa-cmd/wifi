@@ -11,20 +11,27 @@ from pathlib import Path
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
+from django.core.exceptions import ValidationError
 from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from urllib.parse import urlsplit
 
 from apps.accounts.models import Role
+from apps.tenants.context import tenant_context
 from apps.tenants.roles import staff_role_name
 
-from .configuration import generate_setup_script
+from .configuration import (
+    generate_hotspot_login_page, generate_setup_script, prepare_radius_identity,
+)
 from .forms import MikroTikRouterForm, MikroTikSetupForm
 from .models import MikroTikJob, MikroTikRouter, MikroTikSetup
 
+logger = logging.getLogger(__name__)
 
 def _can_manage_routers(request):
     allowed_roles = (Role.RoleName.ADMIN, Role.RoleName.SUPER_ADMIN)
@@ -44,8 +51,12 @@ def _router_setup_context(router=None, token=None, script=''):
     return {
         'routers': MikroTikRouter.objects.order_by('name'),
         'router': router,
+        'setup': setup,
         'agent_status': agent_status,
-        'router_form': MikroTikRouterForm(instance=router),
+        'router_form': MikroTikRouterForm(
+            instance=router,
+            access_backend=setup.access_backend if setup else MikroTikSetup.AccessBackend.RADIUS,
+        ),
         'setup_form': MikroTikSetupForm(instance=setup),
         'agent_token': token,
         'setup_script': script,
@@ -69,28 +80,48 @@ def router_setup(request):
     token = None
     script = ''
     if request.method == 'POST':
-        router_form = MikroTikRouterForm(request.POST, instance=router)
+        router_form = MikroTikRouterForm(
+            request.POST,
+            instance=router,
+            access_backend=request.POST.get(
+                'access_backend',
+                setup.access_backend if setup else MikroTikSetup.AccessBackend.RADIUS,
+            ),
+        )
         setup_form = MikroTikSetupForm(request.POST, instance=setup)
         router_form_valid = router_form.is_valid()
         setup_form_valid = setup_form.is_valid()
         if router_form_valid and setup_form_valid:
-            with transaction.atomic():
-                is_new = router is None
-                router = router_form.save(commit=False)
-                if is_new:
-                    router.tenant = request.tenant
-                    token = router.issue_agent_token()
-                router.save()
-                setup = setup_form.save(commit=False)
-                setup.router = router
-                setup.save()
-                script = generate_setup_script(router, setup)
-            return render(request, 'mikrotik/router_setup.html', {
-                **_router_setup_context(router, token, script),
-                'saved': True,
-            })
+            try:
+                with transaction.atomic():
+                    is_new = router is None
+                    router = router_form.save(commit=False)
+                    if is_new:
+                        router.tenant = request.tenant
+                    router.save()
+                    setup = setup_form.save(commit=False)
+                    setup.router = router
+                    setup.save()
+                    if setup.access_backend == MikroTikSetup.AccessBackend.RADIUS:
+                        router = prepare_radius_identity(router, setup.routeros_version)
+                    elif is_new:
+                        token = router.issue_agent_token()
+                        router.save(update_fields=['agent_token_hash', 'updated_at'])
+                    portal_url = request.build_absolute_uri(reverse('customers:landing'))
+                    portal_host = urlsplit(portal_url).hostname or ''
+                    script = generate_setup_script(router, setup, portal_host=portal_host)
+            except ValidationError as exc:
+                setup_form.add_error('access_backend', exc)
+            else:
+                return render(request, 'mikrotik/router_setup.html', {
+                    **_router_setup_context(router, token, script),
+                    'saved': True,
+                })
     else:
-        router_form = MikroTikRouterForm(instance=router)
+        router_form = MikroTikRouterForm(
+            instance=router,
+            access_backend=setup.access_backend if setup else MikroTikSetup.AccessBackend.RADIUS,
+        )
         setup_form = MikroTikSetupForm(instance=setup)
 
     return render(request, 'mikrotik/router_setup.html', {
@@ -122,6 +153,34 @@ def download_router_agent(request):
 
     response = HttpResponse(package.getvalue(), content_type='application/zip')
     response['Content-Disposition'] = 'attachment; filename="logic-isp-mikrotik-agent.zip"'
+    response['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
+@login_required(login_url='core:admin_login')
+@never_cache
+@require_GET
+def download_router_hotspot_login(request, router_id):
+    if not _can_manage_routers(request):
+        return HttpResponseForbidden('You do not have permission to manage routers for this business.')
+
+    router = get_object_or_404(MikroTikRouter.objects, pk=router_id)
+    try:
+        setup = router.setup
+    except MikroTikSetup.DoesNotExist:
+        return HttpResponse('This router has no saved setup.', status=404)
+    if (
+        setup.access_backend != MikroTikSetup.AccessBackend.RADIUS
+        or setup.service_mode not in (MikroTikSetup.ServiceMode.HOTSPOT, MikroTikSetup.ServiceMode.BOTH)
+    ):
+        return HttpResponse('A RADIUS Hotspot setup is required for this portal file.', status=404)
+
+    portal_url = request.build_absolute_uri(reverse('customers:landing'))
+    response = HttpResponse(
+        generate_hotspot_login_page(portal_url),
+        content_type='text/html; charset=utf-8',
+    )
+    response['Content-Disposition'] = 'attachment; filename="login.html"'
     response['X-Content-Type-Options'] = 'nosniff'
     return response
 
@@ -267,3 +326,68 @@ def heartbeat(request):
         except Exception:
             logging.getLogger(__name__).exception('FUP usage sample could not be recorded')
     return JsonResponse({'ok': True})
+
+
+def _radius_api_authenticated(request):
+    expected = settings.MIKROTIK_RADIUS_API_TOKEN
+    authorization = request.headers.get('Authorization', '')
+    supplied = authorization[7:].strip() if authorization.startswith('Bearer ') else ''
+    return bool(expected and supplied and hmac.compare_digest(supplied, expected))
+
+
+@never_cache
+@csrf_exempt
+@require_POST
+def radius_authorize(request, client_identifier):
+    if not settings.MIKROTIK_RADIUS_API_TOKEN:
+        return JsonResponse({'detail': 'RADIUS API is not configured'}, status=503)
+    if not _radius_api_authenticated(request):
+        return JsonResponse({'detail': 'Unauthorized'}, status=401)
+
+    from .radius import authorize_radius_user, radius_client_router
+    router = radius_client_router(client_identifier)
+    if router is None:
+        return JsonResponse({'detail': 'Unknown RADIUS client'}, status=404)
+    try:
+        attributes = json.loads(request.body or '{}')
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return JsonResponse({'detail': 'Invalid JSON'}, status=400)
+    if not isinstance(attributes, dict):
+        return JsonResponse({'detail': 'Request body must be an object'}, status=400)
+
+    with tenant_context(router.tenant):
+        router.last_radius_activity_at = timezone.now()
+        router.save(update_fields=['last_radius_activity_at', 'updated_at'])
+        result = authorize_radius_user(router, attributes)
+    if result is None:
+        return JsonResponse({'control': {'Auth-Type': 'Reject'}})
+    return JsonResponse(result)
+
+
+@never_cache
+@csrf_exempt
+@require_POST
+def radius_accounting(request, client_identifier):
+    if not settings.MIKROTIK_RADIUS_API_TOKEN:
+        return JsonResponse({'detail': 'RADIUS API is not configured'}, status=503)
+    if not _radius_api_authenticated(request):
+        return JsonResponse({'detail': 'Unauthorized'}, status=401)
+
+    from .radius import radius_client_router, record_radius_accounting
+    router = radius_client_router(client_identifier)
+    if router is None:
+        return JsonResponse({'detail': 'Unknown RADIUS client'}, status=404)
+    try:
+        attributes = json.loads(request.body or '{}')
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return JsonResponse({'detail': 'Invalid JSON'}, status=400)
+    if not isinstance(attributes, dict):
+        return JsonResponse({'detail': 'Request body must be an object'}, status=400)
+
+    with tenant_context(router.tenant):
+        recorded = record_radius_accounting(router, attributes)
+        if not recorded:
+            router.last_radius_activity_at = timezone.now()
+            router.save(update_fields=['last_radius_activity_at', 'updated_at'])
+            logger.warning('RADIUS accounting packet ignored for router id=%s.', router.pk)
+    return HttpResponse(status=204)

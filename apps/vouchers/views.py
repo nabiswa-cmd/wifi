@@ -16,7 +16,7 @@ from django.utils import timezone
 from apps.billing.models import Subscription
 from apps.billing.utils import normalize_phone_number
 from apps.customers.models import Customer
-from apps.mikrotik.services import connect_voucher_device
+from apps.mikrotik.services import RadiusBackend, connect_voucher_device, get_mikrotik_service
 from apps.mikrotik.credentials import pppoe_credentials, token_matches
 from apps.mikrotik.models import InternetSession, MikroTikJob
 from .models import Voucher
@@ -113,6 +113,20 @@ def voucher_status(request, voucher_id):
 
         username, password = pppoe_credentials(subscription)
         router = profile.router
+        if isinstance(get_mikrotik_service(router), RadiusBackend):
+            from apps.mikrotik.radius import (
+                has_recent_radius_session, pppoe_radius_account_ready,
+            )
+            credentials_ready = pppoe_radius_account_ready(subscription, router, username)
+            connected = has_recent_radius_session(subscription, router, username)
+            response = {
+                'access_type': 'PPPOE',
+                'credentials_ready': credentials_ready,
+                'connected': connected,
+            }
+            if credentials_ready:
+                response.update({'pppoe_username': username, 'pppoe_password': password})
+            return JsonResponse(response)
         latest_job = MikroTikJob.objects.filter(
             router=router,
             job_type=MikroTikJob.JobType.CREATE_PPPOE_SECRET,
@@ -134,7 +148,28 @@ def voucher_status(request, voucher_id):
             response['warning'] = latest_job.result_detail or 'The router could not create the PPPoE account.'
         return JsonResponse(response)
 
-    mac_address = (request.GET.get('mac') or '').upper().replace('-', ':')
+    mac_address = (request.GET.get('mac') or voucher.mac_address).upper().replace('-', ':')
+    profile = getattr(voucher.package, 'mikrotik_profile', None)
+    router = (
+        profile.router
+        if profile and profile.router.is_active and profile.router.tenant_id == voucher.tenant_id
+        else None
+    )
+    if router and isinstance(get_mikrotik_service(router), RadiusBackend):
+        from apps.mikrotik.radius import has_recent_radius_session
+        subscription = Subscription.objects.filter(voucher=voucher).order_by('-created_at').first()
+        connected = bool(
+            subscription
+            and has_recent_radius_session(subscription, router, mac_address)
+        )
+        warning = None
+        if not connected and voucher.status == Voucher.Status.USED and subscription and subscription.is_currently_entitled():
+            warning = connect_voucher_device(request, voucher)
+        response = {'connected': connected}
+        if warning:
+            response['warning'] = warning
+        return JsonResponse(response)
+
     session = InternetSession.objects.filter(
         voucher=voucher, mac_address=mac_address,
     ).order_by('-login_time').first()

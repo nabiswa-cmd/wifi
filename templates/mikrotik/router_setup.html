@@ -3,15 +3,18 @@
 {% block admin_content %}
 <div class="card">
   <h2>Set up your MikroTik router</h2>
-  <p>This setup belongs to the current business. Follow the steps in order; the website will not connect to or change the router by itself.</p>
+  <p><strong>Central RADIUS is the recommended setup.</strong> It connects the router directly to LOGIC ISP through a private VPN. No PC agent is installed. The legacy on-site agent is only an optional fallback for older deployments.</p>
   <ol>
-    <li>Connect to the router with Winbox and open <strong>New Terminal</strong>. Back up the current configuration with <code>/export file=before-logic-setup</code>.</li>
-    <li>Run <code>/interface print</code> and identify the actual WAN uplink and LAN/customer-facing interface. Do not assume interface names or paste settings that conflict with an existing network.</li>
-    <li>In Winbox, create a dedicated user under <strong>System &gt; Users</strong> with the <code>read</code>, <code>write</code>, and <code>api</code> policies. Enter that account and the router's LAN-reachable address/API port below. The preview enables the API service but does not create or change router users or expose its password.</li>
-    <li>Choose Hotspot, PPPoE, or both, enter the interface and address details, save, then review and copy the generated commands into Winbox Terminal.</li>
-    <li>Start the LOGIC ISP agent on an always-on computer on the router's LAN. Wait for a recent heartbeat and a <strong>Connected</strong> status below before selling access.</li>
+    <li>Have the VPS administrator configure the private VPN and FreeRADIUS first. The app cannot install or configure these VPS services.</li>
+    <li>Connect with Winbox, open <strong>New Terminal</strong>, run <code>/interface print</code> to identify the actual WAN and LAN interfaces, and back up with <code>/export file=before-logic-setup</code>.</li>
+    <li>Choose RouterOS 6 or 7 and Hotspot, PPPoE, or both. {% if setup and setup.access_backend == 'AGENT' %}To move this existing router off the legacy agent, select <strong>Central RADIUS</strong> after the VPS is configured.{% else %}<strong>Central RADIUS</strong> is selected by default; use the legacy agent only if your deployment explicitly requires it.{% endif %}</li>
+    <li>Enter the network details, save, review the generated commands, then paste them into Winbox Terminal. Do not sell access until the VPN/RADIUS connection reports <strong>Connected</strong>.</li>
   </ol>
-  <p><strong>Why is an agent required?</strong> The web app runs on a VPS and cannot initiate a connection to a router behind your office LAN/NAT. The on-site agent connects to the router locally and securely polls the web app over HTTPS.</p>
+  {% if setup and setup.access_backend == 'RADIUS' %}
+  <p><strong>Central RADIUS:</strong> RouterOS authenticates Hotspot/PPPoE users through the private VPN. Do not install or run the PC agent. VPS-wide connection values are managed by the platform operator; this router's unique VPN identity and RADIUS secret are generated and stored for this tenant automatically. Existing local RouterOS users can shadow RADIUS accounts and must be reviewed before migration.</p>
+  {% else %}
+  <p><strong>Legacy agent:</strong> The on-site agent connects to the router locally and securely polls the VPS over HTTPS. This mode is available when central RADIUS is not configured.</p>
+  {% endif %}
   {% if routers %}
   <div class="chip-row" aria-label="Configured routers">
     {% for item in routers %}
@@ -55,6 +58,14 @@ notepad .env
 </div>
 {% endif %}
 
+{% if router and setup and setup.access_backend == 'RADIUS' and setup.service_mode != 'PPPOE' %}
+<div class="card">
+  <h3>Connect the tenant's customer Hotspot page</h3>
+  <p>After applying the setup commands, download this tenant-specific <code>login.html</code>. In Winbox, open <strong>Files</strong>, back up the existing file, then upload and replace <code>hotspot/login.html</code> (or the folder configured as the Hotspot HTML directory). It redirects customers to this tenant's own package page; the setup commands allow that website through the captive portal.</p>
+  <p><a class="btn" href="{% url 'core:download_router_hotspot_login' router.id %}">Download customer login.html</a></p>
+</div>
+{% endif %}
+
 <div class="card">
   <h3>{% if router %}Edit {{ router.name }}{% else %}Add router and network setup{% endif %}</h3>
   <form method="post">
@@ -71,14 +82,21 @@ notepad .env
 
 {% if router %}
 <div class="card">
-  <h3>Agent connection</h3>
+  <h3>{% if setup and setup.access_backend == 'RADIUS' %}Central RADIUS connection{% else %}Agent connection{% endif %}</h3>
   <p>Current status:
     {% if agent_status.connected %}<strong>Connected</strong>{% else %}<strong>Not connected</strong>{% endif %}
     - {{ agent_status.detail }}
   </p>
-  <p>Last heartbeat:
-    {% if router.last_checked_at %}{{ router.last_checked_at|date:"Y-m-d H:i:s T" }}{% else %}Never received{% endif %}
+  <p>Last activity:
+    {% if setup and setup.access_backend == 'RADIUS' %}
+      {% if router.last_radius_activity_at %}{{ router.last_radius_activity_at|date:"Y-m-d H:i:s T" }}{% else %}Never received{% endif %}
+    {% else %}
+      {% if router.last_checked_at %}{{ router.last_checked_at|date:"Y-m-d H:i:s T" }}{% else %}Never received{% endif %}
+    {% endif %}
   </p>
+  {% if setup and setup.access_backend == 'RADIUS' %}
+  <p>RADIUS status changes to disconnected when requests have not arrived for seven minutes. The router must have an active VPN tunnel and send authentication/accounting to the private server address.</p>
+  {% else %}
   <p>Do not sell through this router until the agent shows <strong>Connected</strong>. If a previously connected agent stops checking in, its status changes to not connected after one minute.</p>
   <p><a class="btn" href="{% url 'core:download_router_agent' %}">Download the on-site agent package</a></p>
   <p>Rotating the token immediately invalidates the current agent credential. Update the agent's environment and restart it.</p>
@@ -86,6 +104,7 @@ notepad .env
     {% csrf_token %}
     <button class="btn btn-danger-outline" type="submit">Rotate agent token</button>
   </form>
+  {% endif %}
 </div>
 {% endif %}
 {% endblock %}

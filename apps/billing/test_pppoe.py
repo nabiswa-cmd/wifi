@@ -6,7 +6,9 @@ from django.utils import timezone
 
 from apps.billing.models import Payment, Subscription
 from apps.customers.models import Customer
-from apps.mikrotik.models import MikroTikJob, MikroTikProfile, MikroTikRouter, MikroTikSetup
+from apps.mikrotik.models import (
+    MikroTikJob, MikroTikProfile, MikroTikRadiusAccount, MikroTikRouter, MikroTikSetup,
+)
 from apps.packages.models import InternetPackage
 from apps.tenants.context import tenant_context
 from apps.tenants.models import Tenant
@@ -25,6 +27,7 @@ class PPPoECredentialDeliveryTests(TestCase):
             )
             MikroTikSetup.objects.create(
                 router=self.router, wan_interface='ether1', lan_interface='ether2',
+                access_backend=MikroTikSetup.AccessBackend.AGENT,
                 service_mode=MikroTikSetup.ServiceMode.PPPOE,
             )
             self.profile = MikroTikProfile.objects.create(
@@ -112,3 +115,36 @@ class PPPoECredentialDeliveryTests(TestCase):
         self.assertTrue(ready.json()['credentials_ready'])
         self.assertEqual(ready.json()['pppoe_username'], job.payload['username'])
         self.assertTrue(ready.json()['pppoe_password'])
+
+    def test_radius_pppoe_credentials_are_released_without_agent_job(self):
+        with tenant_context(self.tenant):
+            payment = Payment.objects.create(
+                customer=self.customer,
+                package=self.package,
+                phone_number=self.customer.phone_number,
+                amount=self.package.price,
+                status=Payment.Status.SUCCESS,
+            )
+        subscription = self._active_subscription(payment=payment)
+        token = payment.issue_access_token()
+        payment.save(update_fields=['access_token_hash', 'updated_at'])
+        with tenant_context(self.tenant):
+            setup = self.router.setup
+            setup.access_backend = MikroTikSetup.AccessBackend.RADIUS
+            setup.save(update_fields=['access_backend', 'updated_at'])
+
+        response = self.client.get(
+            reverse('billing:payment_status', args=[payment.pk]),
+            HTTP_HOST=self.tenant.primary_domain,
+            HTTP_AUTHORIZATION=f'Bearer {token}',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['credentials_ready'])
+        subscription.refresh_from_db()
+        self.assertEqual(response.json()['pppoe_username'], subscription.mikrotik_username)
+        self.assertTrue(response.json()['pppoe_password'])
+        self.assertTrue(MikroTikRadiusAccount.objects.filter(
+            router=self.router, subscription=subscription, is_enabled=True,
+        ).exists())
+        self.assertFalse(MikroTikJob.objects.filter(router=self.router).exists())

@@ -25,6 +25,7 @@ from .context import tenant_context
 from .middleware import TenantResolutionMiddleware
 from .models import Tenant, TenantMembership, TenantSignupVerification
 from .roles import staff_role_name
+from .views import _trusted_google_picture_url
 
 
 @override_settings(ALLOWED_HOSTS=['*'])
@@ -337,17 +338,34 @@ class TenantMembershipTests(TestCase):
 class TenantSignupTests(TestCase):
     host = {'HTTP_HOST': 'logicisp.test', 'secure': True}
 
+    def test_only_https_google_profile_images_are_saved(self):
+        self.assertEqual(
+            _trusted_google_picture_url('https://lh3.googleusercontent.com/a/profile-photo'),
+            'https://lh3.googleusercontent.com/a/profile-photo',
+        )
+        self.assertEqual(
+            _trusted_google_picture_url('https://attacker.example/pixel'),
+            '',
+        )
+        self.assertEqual(
+            _trusted_google_picture_url('http://lh3.googleusercontent.com/a/profile-photo'),
+            '',
+        )
+
     def test_signup_and_login_pages_offer_the_expected_auth_options(self):
         response = self.client.get(reverse('tenants:signup'), **self.host)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Sign up with email')
         self.assertContains(response, 'Continue with Google')
+        self.assertContains(response, 'g_id_onload')
+        self.assertContains(response, 'handleGoogleOneTapSignup')
 
         response = self.client.get(reverse('core:admin_login'), **self.host)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Email or username')
         self.assertContains(response, 'Continue with Google')
         self.assertContains(response, 'Create a tenant account')
+        self.assertContains(response, 'handleGoogleOneTapLogin')
 
     def _email_signup(self, email='owner@example.test'):
         response = self.client.post(
@@ -485,6 +503,7 @@ class TenantSignupTests(TestCase):
             'email': 'google-owner@example.test',
             'email_verified': True,
             'name': 'Google Owner',
+            'picture': 'https://lh3.googleusercontent.com/a/google-owner-photo',
         }
         with (
             patch('apps.tenants.views.requests.post', return_value=token_response),
@@ -506,7 +525,19 @@ class TenantSignupTests(TestCase):
             TenantMembership.objects.get(tenant=tenant, user=owner).role.name,
             Role.RoleName.ADMIN,
         )
+        self.assertEqual(
+            owner.google_picture_url,
+            'https://lh3.googleusercontent.com/a/google-owner-photo',
+        )
         self.assertIn('Welcome to LOGIC ISP', mail.outbox[0].subject)
+        dashboard = self.client.get(
+            reverse('core:dashboard'),
+            HTTP_HOST=tenant.primary_domain,
+            secure=True,
+        )
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertContains(dashboard, 'admin-profile-avatar')
+        self.assertContains(dashboard, owner.google_picture_url)
 
     def test_google_signup_rejects_unverified_email(self):
         response = self.client.post(
@@ -535,6 +566,99 @@ class TenantSignupTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertFalse(Tenant.objects.filter(slug='google-example-isp').exists())
         self.assertFalse(User.objects.filter(email='unverified@example.test').exists())
+
+    def test_google_one_tap_signup_provisions_tenant_from_verified_credential(self):
+        token_response = Mock()
+        token_response.json.return_value = {
+            'aud': 'test-google-client-id',
+            'iss': 'https://accounts.google.com',
+            'exp': str(int(timezone.now().timestamp()) + 600),
+            'email': 'one-tap-owner@example.test',
+            'email_verified': 'true',
+            'name': 'One Tap Owner',
+            'picture': 'https://lh3.googleusercontent.com/a/one-tap-owner-photo',
+        }
+        with patch(
+            'apps.tenants.views.requests.get',
+            return_value=token_response,
+        ):
+            response = self.client.post(
+                reverse('tenants:google_one_tap'),
+                {
+                    'flow': 'signup',
+                    'credential': 'test-one-tap-credential',
+                    'business_name': 'One Tap ISP',
+                },
+                **self.host,
+            )
+
+        self.assertEqual(
+            response['Location'],
+            'https://one-tap-isp.logicisp.test/admin-portal/',
+        )
+        tenant = Tenant.objects.get(slug='one-tap-isp')
+        owner = User.objects.get(email='one-tap-owner@example.test')
+        self.assertEqual(tenant.status, Tenant.Status.TRIAL)
+        self.assertTrue(owner.is_staff_account)
+        self.assertFalse(owner.has_usable_password())
+        self.assertEqual(
+            TenantMembership.objects.get(tenant=tenant, user=owner).role.name,
+            Role.RoleName.ADMIN,
+        )
+        self.assertEqual(
+            owner.google_picture_url,
+            'https://lh3.googleusercontent.com/a/one-tap-owner-photo',
+        )
+
+    def test_google_one_tap_login_requires_tenant_membership(self):
+        tenant = Tenant.objects.create(
+            name='One Tap Tenant',
+            slug='one-tap-tenant',
+            primary_domain='one-tap-tenant.logicisp.test',
+        )
+        owner = User.objects.create_user(
+            username='one-tap-login-owner',
+            email='one-tap-login@example.test',
+            password=None,
+            is_staff_account=True,
+        )
+        role = Role.objects.get(name=Role.RoleName.ADMIN)
+        TenantMembership.objects.create(tenant=tenant, user=owner, role=role)
+
+        token_response = Mock()
+        token_response.json.return_value = {
+            'aud': 'test-google-client-id',
+            'iss': 'accounts.google.com',
+            'exp': str(int(timezone.now().timestamp()) + 600),
+            'email': 'one-tap-login@example.test',
+            'email_verified': True,
+            'name': 'One Tap Login',
+            'picture': 'https://lh3.googleusercontent.com/a/one-tap-login-photo',
+        }
+        with patch(
+            'apps.tenants.views.requests.get',
+            return_value=token_response,
+        ):
+            response = self.client.post(
+                reverse('tenants:google_one_tap'),
+                {
+                    'flow': 'login',
+                    'credential': 'test-one-tap-credential',
+                },
+                HTTP_HOST=tenant.primary_domain,
+                secure=True,
+            )
+
+        self.assertEqual(
+            response['Location'],
+            'https://one-tap-tenant.logicisp.test/admin-portal/',
+        )
+        self.assertEqual(self.client.session['_auth_user_id'], str(owner.pk))
+        owner.refresh_from_db()
+        self.assertEqual(
+            owner.google_picture_url,
+            'https://lh3.googleusercontent.com/a/one-tap-login-photo',
+        )
 
     def test_google_login_authenticates_only_for_the_tenant_membership(self):
         tenant = Tenant.objects.create(

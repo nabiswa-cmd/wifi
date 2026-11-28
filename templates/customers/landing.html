@@ -42,6 +42,9 @@
     <div class="package-body">
       <div class="price">{{ branding.currency }} {{ package.price|floatformat:"-2" }}</div>
       <p class="validity">Valid for {{ package.duration }} {{ package.get_duration_unit_display }}</p>
+      {% if package.mikrotik_profile %}
+      <p class="validity">{{ package.mikrotik_profile.get_service_type_display }} access</p>
+      {% endif %}
       <button class="btn buy-btn" data-package-id="{{ package.id }}" data-package-name="{{ package.name }}" data-package-price="{{ branding.currency }} {{ package.price|floatformat:'-2' }}">Select Plan</button>
     </div>
   </div>
@@ -982,8 +985,8 @@
   const hintEl = document.getElementById('modal-hint');
   const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]').value;
 
-  // Passed through by the router's login.html redirect: mac identifies
-  // this device so the agent knows which MAC to bypass on the router.
+  // Passed through by the router's login.html redirect to bind the purchase
+  // to this device's tenant-scoped Hotspot account.
   const HOTSPOT_MAC = '{{ hotspot_mac|escapejs }}';
 
   // Payment providers shown in the checkout. Both send an STK push to the
@@ -1031,13 +1034,6 @@
   const MAX_WAIT_MS = 90000;  // give up politely after 90s, not stuck forever
   const HINT_AFTER_MS = 12000; // if still waiting this long, pre-fill the M-Pesa code fallback
 
-  // Where to send the customer once they're actually online. Swap this
-  // for wherever you want: your site, WhatsApp, anything.
-  const SUCCESS_REDIRECT_URL = 'https://software-engineers.netlify.app/';
-  function redirectToSuccess() {
-    setTimeout(() => { window.location.href = SUCCESS_REDIRECT_URL; }, 2500);
-  }
-
   // 'method' -> choose provider, 'phone' -> enter number, 'progress' -> loader
   function showStep(step) {
     stepMethod.hidden = step !== 'method';
@@ -1067,7 +1063,7 @@
     loader = NabiswaConnect.mount(loaderBox, {
       providerName: PROVIDERS[currentProvider].name,
       successDelay: 2500,
-      onSuccess: function () { window.location.href = SUCCESS_REDIRECT_URL; },
+      onSuccess: function () { window.location.reload(); },
       onCancel: closeModal,
       onClose: closeModal,
       // "Take me there" under the receipt: close the window and land on the paste box with the code filled in.

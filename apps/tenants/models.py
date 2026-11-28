@@ -1,6 +1,7 @@
 from django.conf import settings
 from django.core.exceptions import FieldDoesNotExist, ValidationError
 from django.db import models
+from django.core.validators import MaxValueValidator, MinValueValidator
 
 from .context import get_current_tenant
 from .fields import EncryptedTextField
@@ -21,6 +22,13 @@ class Tenant(models.Model):
     currency = models.CharField(max_length=10, default='KES')
     timezone = models.CharField(max_length=64, default='Africa/Nairobi')
     status = models.CharField(max_length=12, choices=Status.choices, default=Status.TRIAL, db_index=True)
+    platform_commission_percent = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default='5.00',
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+        help_text='Percentage retained by LOGIC ISP from each successful tenant payment.',
+    )
     trial_ends_at = models.DateTimeField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

@@ -53,6 +53,7 @@ def admin_login(request):
                     'google_oauth_enabled': bool(
                         settings.GOOGLE_OAUTH_CLIENT_ID and settings.GOOGLE_OAUTH_CLIENT_SECRET
                     ),
+                    'google_client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
                 }, status=403)
             login(request, user)
             return redirect('core:dashboard')
@@ -61,11 +62,13 @@ def admin_login(request):
             'google_oauth_enabled': bool(
                 settings.GOOGLE_OAUTH_CLIENT_ID and settings.GOOGLE_OAUTH_CLIENT_SECRET
             ),
+            'google_client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
         })
     return render(request, 'core/login.html', {
         'google_oauth_enabled': bool(
             settings.GOOGLE_OAUTH_CLIENT_ID and settings.GOOGLE_OAUTH_CLIENT_SECRET
         ),
+        'google_client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
     })
 
 
@@ -1026,6 +1029,8 @@ def tenant_payout_settings(request):
     from apps.core.audit import log_action
     from apps.tenants.forms import TenantPayoutProfileForm
     from apps.tenants.models import TenantPayoutProfile
+    from apps.billing.models import TenantSettlement
+    from apps.billing.settlements import tenant_settlement_summary
 
     payout_profile, _ = TenantPayoutProfile.objects.get_or_create(tenant=request.tenant)
     if request.method == 'POST':
@@ -1052,6 +1057,11 @@ def tenant_payout_settings(request):
     return render(request, 'core/tenant_payout_settings.html', {
         'form': form,
         'tenant': request.tenant,
+        'platform_commission_percent': request.tenant.platform_commission_percent,
+        'settlement_summary': tenant_settlement_summary(request.tenant),
+        'settlements': TenantSettlement.objects.filter(
+            tenant=request.tenant,
+        ).order_by('-settled_at')[:20],
     })
 
 

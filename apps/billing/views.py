@@ -25,7 +25,7 @@ from django.urls import reverse
 
 from apps.customers.models import Customer
 from apps.packages.models import InternetPackage
-from apps.mikrotik.services import connect_payment_device
+from apps.mikrotik.services import RadiusBackend, connect_payment_device, get_mikrotik_service
 from apps.mikrotik.models import InternetSession, MikroTikJob
 from apps.mikrotik.credentials import pppoe_credentials, token_matches
 from .models import Payment, Subscription
@@ -185,6 +185,20 @@ def payment_status(request, payment_id):
                     return JsonResponse(response)
                 username, password = pppoe_credentials(subscription)
                 router = profile.router
+                if isinstance(get_mikrotik_service(router), RadiusBackend):
+                    from apps.mikrotik.radius import (
+                        has_recent_radius_session, pppoe_radius_account_ready,
+                    )
+                    credentials_ready = pppoe_radius_account_ready(subscription, router, username)
+                    connected = has_recent_radius_session(subscription, router, username)
+                    response.update({
+                        'access_type': 'PPPOE',
+                        'credentials_ready': credentials_ready,
+                        'connected': connected,
+                    })
+                    if credentials_ready:
+                        response.update({'pppoe_username': username, 'pppoe_password': password})
+                    return JsonResponse(response)
                 latest_job = MikroTikJob.objects.filter(
                     router=router,
                     job_type=MikroTikJob.JobType.CREATE_PPPOE_SECRET,
@@ -207,7 +221,7 @@ def payment_status(request, payment_id):
                     response['warning'] = latest_job.result_detail or 'The router could not create the PPPoE account.'
                 return JsonResponse(response)
 
-            mac_address = (request.GET.get('mac') or '').upper().replace('-', ':')
+            mac_address = (request.GET.get('mac') or payment.mac_address).upper().replace('-', ':')
             mikrotik_profile = getattr(subscription.package, 'mikrotik_profile', None)
             router = (
                 mikrotik_profile.router
@@ -232,6 +246,9 @@ def payment_status(request, payment_id):
                 # genuinely had no internet.
                 if not router or not mac_address:
                     return False
+                if isinstance(get_mikrotik_service(router), RadiusBackend):
+                    from apps.mikrotik.radius import has_recent_radius_session
+                    return has_recent_radius_session(subscription, router, mac_address)
                 session = InternetSession.objects.filter(
                     payment=payment, mac_address=mac_address,
                 ).order_by('-login_time').first()

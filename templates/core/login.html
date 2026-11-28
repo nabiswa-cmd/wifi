@@ -13,6 +13,36 @@
     </form>
     {% if google_oauth_enabled %}
       <p><a class="btn" href="{% url 'tenants:google_login' %}">Continue with Google</a></p>
+      <form id="google-one-tap-login-form" method="post" action="{% url 'tenants:google_one_tap' %}">
+        {% csrf_token %}
+        <input type="hidden" name="flow" value="login">
+        <input type="hidden" name="credential" value="">
+      </form>
+      <div id="g_id_onload"
+           data-client_id="{{ google_client_id }}"
+           data-context="signin"
+           data-ux_mode="popup"
+           data-callback="handleGoogleOneTapLogin"
+           data-auto_prompt="true"
+           data-itp_support="true"
+           data-auto_select="true">
+      </div>
+      <div class="g_id_signin"
+           data-type="standard"
+           data-shape="pill"
+           data-theme="outline"
+           data-text="continue_with"
+           data-size="large"
+           data-logo_alignment="left">
+      </div>
+      <script src="https://accounts.google.com/gsi/client" async defer></script>
+      <script>
+        function handleGoogleOneTapLogin(response) {
+          var googleForm = document.getElementById('google-one-tap-login-form');
+          googleForm.elements['credential'].value = response.credential || '';
+          googleForm.submit();
+        }
+      </script>
     {% endif %}
     <p>Each tenant has its own portal URL. Sign in from the tenant subdomain provided in your welcome email.</p>
     <p>Need a portal for your ISP? <a href="{% url 'tenants:signup' %}">Create a tenant account</a></p>

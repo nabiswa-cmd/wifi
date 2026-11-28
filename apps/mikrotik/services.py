@@ -188,18 +188,23 @@ def connect_pppoe_subscription(subscription, payment=None, voucher=None):
     from django.db import transaction
     from django.utils import timezone
     from apps.mikrotik.credentials import pppoe_credentials
-    from .models import InternetSession, MikroTikJob
+    from .models import InternetSession, MikroTikJob, MikroTikSetup
 
     if not subscription.is_currently_entitled():
         return 'This subscription is not currently entitled.'
     profile, router, warning = _pppoe_configuration(subscription)
     if warning:
         return warning
+    setup = router.setup
 
     username, password = pppoe_credentials(subscription)
     with transaction.atomic():
         subscription.mikrotik_username = username
         subscription.save(update_fields=['mikrotik_username', 'updated_at'])
+        if setup.access_backend == MikroTikSetup.AccessBackend.RADIUS:
+            from .radius import sync_pppoe_account
+            sync_pppoe_account(subscription, router, profile)
+            return None
         if not InternetSession.objects.filter(
             subscription=subscription, router=router,
             mikrotik_username=username, status=InternetSession.Status.ACTIVE,
@@ -268,7 +273,9 @@ def connect_payment_device(request, payment):
         if profile and profile.service_type == profile.ServiceType.PPPOE:
             return connect_pppoe_subscription(subscription, payment=payment)
 
-    raw_mac = (request.GET.get('mac') or request.POST.get('mac') or '').upper().replace('-', ':')
+    raw_mac = (
+        request.GET.get('mac') or request.POST.get('mac') or payment.mac_address
+    ).upper().replace('-', ':')
     new_mac = raw_mac if re.fullmatch(r'([0-9A-F]{2}:){5}[0-9A-F]{2}', raw_mac) else ''
 
     if not new_mac:
@@ -304,14 +311,16 @@ def connect_payment_device(request, payment):
             router = mikrotik_profile.router
         warning = None
 
-        InternetSession.objects.update_or_create(
-            payment=payment, mac_address=new_mac,
-            defaults={
-                'customer': payment.customer, 'subscription': subscription, 'router': router,
-                'ip_address': ip_address, 'status': InternetSession.Status.ACTIVE,
-                'login_time': timezone.now(), 'mikrotik_username': new_mac,
-            },
-        )
+        service = get_mikrotik_service(router) if router else None
+        if not isinstance(service, RadiusBackend):
+            InternetSession.objects.update_or_create(
+                payment=payment, mac_address=new_mac,
+                defaults={
+                    'customer': payment.customer, 'subscription': subscription, 'router': router,
+                    'ip_address': ip_address, 'status': InternetSession.Status.ACTIVE,
+                    'login_time': timezone.now(), 'mikrotik_username': new_mac,
+                },
+            )
 
         if payment.mac_address != new_mac:
             payment.mac_address = new_mac
@@ -323,7 +332,7 @@ def connect_payment_device(request, payment):
         # delayed by cleanup work for a different device.
         if router:
             try:
-                get_mikrotik_service(router).bypass_mac(
+                service.bypass_mac(
                     new_mac, comment=f'payment{payment.id} until {subscription.expiry_time}',
                 )
             except MikroTikConnectionError:
@@ -331,7 +340,7 @@ def connect_payment_device(request, payment):
                            "couldn't reach the router to get you online just now. "
                            "Try again in a minute, or contact support.")
             try:
-                job = get_mikrotik_service(router).create_user(
+                job = service.create_user(
                     username=new_mac, password=new_mac,
                     profile_name=mikrotik_profile.profile_name, mac_address=new_mac,
                 )
@@ -396,7 +405,9 @@ def connect_voucher_device(request, voucher):
         if profile and profile.service_type == profile.ServiceType.PPPOE:
             return connect_pppoe_subscription(subscription, voucher=voucher)
 
-    raw_mac = (request.GET.get('mac') or request.POST.get('mac') or '').upper().replace('-', ':')
+    raw_mac = (
+        request.GET.get('mac') or request.POST.get('mac') or voucher.mac_address
+    ).upper().replace('-', ':')
     new_mac = raw_mac if re.fullmatch(r'([0-9A-F]{2}:){5}[0-9A-F]{2}', raw_mac) else ''
 
     if not new_mac:
@@ -437,24 +448,26 @@ def connect_voucher_device(request, voucher):
         # the router granted internet but the page sat on "Connecting"
         # until it timed out. connect_payment_device already does it in
         # this order, which is why M-Pesa reconnect never had the delay.
-        InternetSession.objects.update_or_create(
-            voucher=voucher, mac_address=new_mac,
-            defaults={
-                'customer': voucher.customer, 'subscription': subscription, 'router': router,
-                'ip_address': ip_address, 'status': InternetSession.Status.ACTIVE,
-                'login_time': timezone.now(), 'mikrotik_username': new_mac,
-            },
-        )
+        service = get_mikrotik_service(router) if router else None
+        if not isinstance(service, RadiusBackend):
+            InternetSession.objects.update_or_create(
+                voucher=voucher, mac_address=new_mac,
+                defaults={
+                    'customer': voucher.customer, 'subscription': subscription, 'router': router,
+                    'ip_address': ip_address, 'status': InternetSession.Status.ACTIVE,
+                    'login_time': timezone.now(), 'mikrotik_username': new_mac,
+                },
+            )
 
         # PRIORITY: get the NEW device online first. Releasing the old
         # device is real but genuinely secondary   it must never delay
         # granting access to the device that's actually waiting right now.
         if router:
             try:
-                get_mikrotik_service(router).bypass_mac(
+                service.bypass_mac(
                     new_mac, comment=f'voucher{voucher.id} until {subscription.expiry_time}',
                 )
-                get_mikrotik_service(router).create_user(
+                service.create_user(
                     username=new_mac, password=new_mac,
                     profile_name=mikrotik_profile.profile_name, mac_address=new_mac,
                 )
@@ -611,6 +624,139 @@ class RouterOSBackend(MikroTikBackend):
         return None
 
 
+class RadiusBackend(MikroTikBackend):
+    """Provision customer access in the central RADIUS account store."""
+
+    STALE_ACTIVITY_SECONDS = 420
+
+    def _account(self, service_type, username):
+        from .models import MikroTikRadiusAccount
+        return MikroTikRadiusAccount.objects.filter(
+            router=self.router,
+            service_type=service_type,
+            username=username,
+        )
+
+    def connect(self):
+        return self.test_connection().connected
+
+    def test_connection(self) -> RouterStatus:
+        from django.utils import timezone
+        if not self.router.last_radius_activity_at:
+            return RouterStatus(connected=False, detail='No RADIUS requests received from this router yet.')
+        age = (timezone.now() - self.router.last_radius_activity_at).total_seconds()
+        if age > self.STALE_ACTIVITY_SECONDS:
+            return RouterStatus(
+                connected=False,
+                detail=f'Last RADIUS activity was {int(age)}s ago; verify the router VPN and RADIUS link.',
+            )
+        return RouterStatus(connected=True, detail='RADIUS requests are arriving from this router.')
+
+    def get_router_status(self) -> RouterStatus:
+        return self.test_connection()
+
+    def _sync_hotspot(self, mac_address):
+        from .radius import sync_hotspot_account
+        return sync_hotspot_account(self.router, mac_address.upper().replace('-', ':'))
+
+    def create_user(self, username: str, password: str, profile_name: str, mac_address: str = ''):
+        self._sync_hotspot(mac_address or username)
+        return None
+
+    def update_user(self, username: str, **fields):
+        account = self._account('HOTSPOT', username).first()
+        if account and 'rate_limit' in fields:
+            account.rate_limit = fields['rate_limit']
+            account.save(update_fields=['rate_limit', 'updated_at'])
+        return account
+
+    def disable_user(self, username: str):
+        return self._sync_hotspot(username)
+
+    def delete_user(self, username: str):
+        return self._sync_hotspot(username)
+
+    def activate_user(self, username: str):
+        return self._sync_hotspot(username)
+
+    def disconnect_user(self, username: str):
+        from .models import InternetSession
+        active = InternetSession.objects.filter(
+            router=self.router,
+            mikrotik_username=username,
+            radius_session_id__gt='',
+            status=InternetSession.Status.ACTIVE,
+        ).exists()
+        if active:
+            raise MikroTikConnectionError(
+                'RADIUS Disconnect-Message is not configured; this active session will end at its Session-Timeout.'
+            )
+
+    def get_active_users(self):
+        return self.get_active_sessions()
+
+    def get_active_sessions(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from .models import InternetSession
+        return list(
+            InternetSession.objects.filter(
+                router=self.router,
+                status=InternetSession.Status.ACTIVE,
+                radius_session_id__gt='',
+                last_usage_at__gte=timezone.now() - timedelta(minutes=7),
+            ).values(
+                'radius_session_id', 'mikrotik_username', 'mac_address',
+                'ip_address', 'last_usage_at', 'bytes_uploaded', 'bytes_downloaded',
+            )
+        )
+
+    def get_user_usage(self, username: str):
+        return next(
+            (session for session in self.get_active_sessions() if session['mikrotik_username'] == username),
+            None,
+        )
+
+    def set_bandwidth(self, username: str, rate_limit: str):
+        account = self._account('HOTSPOT', username).first()
+        if account:
+            account.rate_limit = rate_limit
+            account.save(update_fields=['rate_limit', 'updated_at'])
+        return account
+
+    def set_session_timeout(self, username: str, timeout: str):
+        return None
+
+    def bypass_mac(self, mac_address: str, comment: str = ''):
+        return self._sync_hotspot(mac_address)
+
+    def unbypass_mac(self, mac_address: str):
+        return self._sync_hotspot(mac_address)
+
+    def create_pppoe_secret(self, username: str, password: str, profile_name: str):
+        from apps.billing.models import Subscription
+        from .radius import sync_pppoe_account
+        subscription = Subscription.objects.filter(
+            mikrotik_username=username,
+            package__mikrotik_profile__router=self.router,
+        ).order_by('-created_at').first()
+        if not subscription:
+            return None
+        return sync_pppoe_account(subscription, self.router)
+
+    def disable_pppoe_user(self, username: str):
+        return self._account('PPPOE', username).update(is_enabled=False)
+
+    def activate_pppoe_user(self, username: str):
+        return self.create_pppoe_secret(username, '', '')
+
+    def delete_pppoe_user(self, username: str):
+        return self.disable_pppoe_user(username)
+
+    def disconnect_pppoe_user(self, username: str):
+        return self.disconnect_user(username)
+
+
 def get_mikrotik_service(router) -> MikroTikBackend:
     """
     Factory the rest of the app calls. RouterOSBackend enqueues jobs for
@@ -618,5 +764,12 @@ def get_mikrotik_service(router) -> MikroTikBackend:
     there's no active router configured at all.
     """
     if router and router.is_active:
+        from .models import MikroTikSetup
+        try:
+            setup = router.setup
+        except MikroTikSetup.DoesNotExist:
+            setup = None
+        if setup and setup.access_backend == MikroTikSetup.AccessBackend.RADIUS:
+            return RadiusBackend(router)
         return RouterOSBackend(router)
     return NullMikroTikBackend(router)

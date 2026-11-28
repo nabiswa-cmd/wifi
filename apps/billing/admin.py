@@ -5,9 +5,13 @@ from django.utils import timezone
 from django.utils.html import format_html
 
 from apps.mikrotik.services import connect_payment_device
+from apps.tenants.models import TenantPayoutProfile
+from .forms import TenantSettlementAdminForm
 from .models import (
-    EarningsAdjustment, EarningsPeriod, Payment, ShareIncreaseRequest, Shareholder, ShareholderPayout, Subscription, WithdrawalRequest,
+    EarningsAdjustment, EarningsPeriod, Payment, ShareIncreaseRequest, Shareholder,
+    ShareholderPayout, Subscription, TenantSettlement, WithdrawalRequest,
 )
+from .settlements import tenant_settlement_summary
 
 
 def _resolve_subscription(payment):
@@ -205,3 +209,51 @@ class EarningsPeriodAdmin(admin.ModelAdmin):
 class ShareholderPayoutAdmin(admin.ModelAdmin):
     list_display = ('period', 'shareholder', 'percentage', 'earnings', 'amount_paid', 'status', 'paid_at', 'emailed_at')
     list_filter = ('status', 'period')
+
+
+@admin.register(TenantSettlement)
+class TenantSettlementAdmin(admin.ModelAdmin):
+    form = TenantSettlementAdminForm
+    list_display = (
+        'tenant', 'amount_paid', 'tenant_amount_due', 'method',
+        'transaction_reference', 'settled_by', 'settled_at',
+    )
+    list_filter = ('method', 'settled_at')
+    search_fields = ('tenant__name', 'tenant__slug', 'transaction_reference', 'recipient_name')
+    readonly_fields = (
+        'gross_collected', 'platform_commission', 'tenant_amount_due',
+        'method', 'recipient_name', 'destination', 'bank_name',
+        'settled_by', 'settled_at',
+    )
+
+    def has_module_permission(self, request):
+        return request.user.is_superuser
+
+    def has_add_permission(self, request):
+        return request.user.is_superuser
+
+    def has_change_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def save_model(self, request, obj, form, change):
+        if change:
+            return
+        summary = tenant_settlement_summary(obj.tenant)
+        payout = TenantPayoutProfile.objects.get(tenant=obj.tenant)
+        obj.gross_collected = summary['gross_collected']
+        obj.platform_commission = summary['platform_commission']
+        obj.tenant_amount_due = summary['outstanding']
+        obj.method = payout.method
+        obj.recipient_name = payout.recipient_name
+        obj.destination = payout.destination
+        obj.bank_name = payout.bank_name
+        obj.settled_by = request.user
+        super().save_model(request, obj, form, change)
+
+    def get_readonly_fields(self, request, obj=None):
+        if obj:
+            return tuple(field.name for field in obj._meta.fields)
+        return self.readonly_fields

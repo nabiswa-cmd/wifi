@@ -1,0 +1,38 @@
+server logicisp {
+    listen {
+        type = auth
+        ipaddr = 10.77.0.1
+        port = 1812
+    }
+
+    listen {
+        type = acct
+        ipaddr = 10.77.0.1
+        port = 1813
+    }
+
+    authorize {
+        chap
+        update control {
+            REST-HTTP-Header := "Authorization: Bearer REPLACE_WITH_MIKROTIK_RADIUS_API_TOKEN"
+        }
+        logicisp_rest
+        pap
+    }
+
+    authenticate {
+        Auth-Type PAP {
+            pap
+        }
+        Auth-Type CHAP {
+            chap
+        }
+    }
+
+    accounting {
+        update control {
+            REST-HTTP-Header := "Authorization: Bearer REPLACE_WITH_MIKROTIK_RADIUS_API_TOKEN"
+        }
+        logicisp_rest
+    }
+}
