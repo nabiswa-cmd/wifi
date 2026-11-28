@@ -13,6 +13,7 @@ import json
 import logging
 
 from django.db import transaction
+from django.conf import settings
 from django.http import JsonResponse
 from django.shortcuts import render, redirect, get_object_or_404
 from django.utils import timezone
@@ -25,7 +26,8 @@ from django.urls import reverse
 from apps.customers.models import Customer
 from apps.packages.models import InternetPackage
 from apps.mikrotik.services import connect_payment_device
-from apps.mikrotik.models import InternetSession, MikroTikJob, MikroTikRouter
+from apps.mikrotik.models import InternetSession, MikroTikJob
+from apps.mikrotik.credentials import pppoe_credentials, token_matches
 from .models import Payment, Subscription
 from .utils import normalize_phone_number, extract_mpesa_code
 from . import mpesa
@@ -33,7 +35,7 @@ from . import mpesa
 logger = logging.getLogger(__name__)
 
 
-def _trigger_stk_push(payment: Payment):
+def _trigger_stk_push(payment: Payment, callback_url=None):
     """
     Calls Daraja for real. On failure this marks the payment FAILED
     immediately (rather than leaving it PENDING forever) so the customer
@@ -45,6 +47,7 @@ def _trigger_stk_push(payment: Payment):
             amount=payment.amount,
              account_reference=f'WIFI-{payment.id}',
             transaction_desc=f'{payment.package.name} WiFi',
+            callback_url=callback_url,
         )
     except mpesa.MpesaError as exc:
         logger.error('STK push failed for payment %s: %s', payment.id, exc)
@@ -92,7 +95,16 @@ def initiate_purchase(request, package_id):
         customer=customer, package=package, phone_number=phone_number, amount=package.price,
         status=Payment.Status.PENDING,
     )
-    _trigger_stk_push(payment)
+    profile = getattr(package, 'mikrotik_profile', None)
+    access_token = None
+    if profile and profile.service_type == profile.ServiceType.PPPOE:
+        access_token = payment.issue_access_token()
+        payment.save(update_fields=['access_token_hash', 'updated_at'])
+        request.session[f'payment_status_token_{payment.pk}'] = access_token
+    callback_url = None
+    if settings.PLATFORM_BASE_DOMAIN:
+        callback_url = request.build_absolute_uri(reverse('mpesa_callback'))
+    _trigger_stk_push(payment, callback_url=callback_url)
     payment.refresh_from_db()
 
     if ajax:
@@ -100,7 +112,10 @@ def initiate_purchase(request, package_id):
             return JsonResponse({'error': 'Could not reach M-Pesa. Please try again.'}, status=502)
         # The modal on the landing page takes it from here via
         # /billing/payment/<id>/status/  no redirect, no new page load.
-        return JsonResponse({'payment_id': payment.id, 'status': payment.status})
+        response_data = {'payment_id': payment.id, 'status': payment.status}
+        if access_token:
+            response_data['access_token'] = access_token
+        return JsonResponse(response_data)
 
     return redirect('billing:payment_waiting', payment_id=payment.id)
 
@@ -109,7 +124,10 @@ def payment_waiting(request, payment_id):
     """Fallback page for non-JS clients only  the primary flow never
     navigates here (see landing.html's modal)."""
     payment = get_object_or_404(Payment, pk=payment_id)
-    return render(request, 'customers/payment_waiting.html', {'payment': payment})
+    return render(request, 'customers/payment_waiting.html', {
+        'payment': payment,
+        'access_token': request.session.get(f'payment_status_token_{payment.pk}', ''),
+    })
 
 
 def payment_status(request, payment_id):
@@ -126,7 +144,18 @@ def payment_status(request, payment_id):
     MikroTik job on every poll.
     """
     payment = get_object_or_404(Payment, pk=payment_id)
+    profile = getattr(payment.package, 'mikrotik_profile', None)
+    is_pppoe = bool(profile and profile.service_type == profile.ServiceType.PPPOE)
+    if is_pppoe:
+        supplied_token = request.headers.get('Authorization', '')
+        if supplied_token.startswith('Bearer '):
+            supplied_token = supplied_token[7:].strip()
+        if not token_matches(supplied_token, payment.access_token_hash):
+            return JsonResponse({'detail': 'A valid payment access token is required.'}, status=403)
+
     response = {'status': payment.status, 'receipt': payment.mpesa_receipt_number}
+    if is_pppoe:
+        response.update({'access_type': 'PPPOE', 'credentials_ready': False, 'connected': False})
 
     if payment.status == Payment.Status.SUCCESS:
         # payment.subscription only exists when THIS payment created a
@@ -139,12 +168,54 @@ def payment_status(request, payment_id):
         # job, because this whole block would just be skipped.
         subscription = getattr(payment, 'subscription', None) or Subscription.objects.filter(
             customer=payment.customer,
+            package=payment.package,
             status=Subscription.Status.ACTIVE,
             expiry_time__gt=timezone.now(),
         ).order_by('-expiry_time').first()
         if subscription:
-            router = MikroTikRouter.objects.filter(is_active=True).first()
+            if is_pppoe:
+                warning = connect_payment_device(request, payment)
+                if warning:
+                    response.update({
+                        'access_type': 'PPPOE',
+                        'credentials_ready': False,
+                        'connected': False,
+                        'warning': warning,
+                    })
+                    return JsonResponse(response)
+                username, password = pppoe_credentials(subscription)
+                router = profile.router
+                latest_job = MikroTikJob.objects.filter(
+                    router=router,
+                    job_type=MikroTikJob.JobType.CREATE_PPPOE_SECRET,
+                    payload__username=username,
+                ).order_by('-created_at').first()
+                credentials_ready = bool(latest_job and latest_job.status == MikroTikJob.Status.DONE)
+                connected = credentials_ready and any(
+                    session.get('username') == username
+                    and session.get('service_type') == 'PPPOE'
+                    for session in (router.cached_active_sessions or [])
+                )
+                response.update({
+                    'access_type': 'PPPOE',
+                    'credentials_ready': credentials_ready,
+                    'connected': connected,
+                })
+                if credentials_ready:
+                    response.update({'pppoe_username': username, 'pppoe_password': password})
+                if latest_job and latest_job.status == MikroTikJob.Status.FAILED:
+                    response['warning'] = latest_job.result_detail or 'The router could not create the PPPoE account.'
+                return JsonResponse(response)
+
             mac_address = (request.GET.get('mac') or '').upper().replace('-', ':')
+            mikrotik_profile = getattr(subscription.package, 'mikrotik_profile', None)
+            router = (
+                mikrotik_profile.router
+                if mikrotik_profile
+                and mikrotik_profile.router.is_active
+                and mikrotik_profile.router.tenant_id == subscription.tenant_id
+                else None
+            )
 
             def _actually_online():
                 # BYPASS_MAC is what actually grants internet now  not
@@ -166,8 +237,11 @@ def payment_status(request, payment_id):
                 ).order_by('-login_time').first()
                 if not session or not session.login_time:
                     return False
+                session_router = session.router or router
+                if not session_router:
+                    return False
                 return MikroTikJob.objects.filter(
-                    router=router, job_type=MikroTikJob.JobType.BYPASS_MAC,
+                    router=session_router, job_type=MikroTikJob.JobType.BYPASS_MAC,
                     payload__mac_address=mac_address,
                     status=MikroTikJob.Status.DONE,
                     created_at__gte=session.login_time,
@@ -184,6 +258,8 @@ def payment_status(request, payment_id):
                     response['warning'] = warning
                 connected = _actually_online()
             response['connected'] = connected
+        elif is_pppoe:
+            response['warning'] = 'The payment is confirmed, but its PPPoE subscription is not available yet.'
     return JsonResponse(response)
 
 def _parse_transaction_date(value):
@@ -236,6 +312,7 @@ def reconnect_by_code(request):
 
     subscription = getattr(payment, 'subscription', None) or Subscription.objects.filter(
         customer=payment.customer,
+        package=payment.package,
         status=Subscription.Status.ACTIVE,
         expiry_time__gt=timezone.now(),
     ).order_by('-expiry_time').first()
@@ -245,12 +322,23 @@ def reconnect_by_code(request):
         return fail("This code's session has expired  that package's time has run out.")
 
     warning = connect_payment_device(request, payment)
+    profile = getattr(payment.package, 'mikrotik_profile', None)
+    access_token = None
+    if profile and profile.service_type == profile.ServiceType.PPPOE:
+        access_token = payment.issue_access_token()
+        payment.save(update_fields=['access_token_hash', 'updated_at'])
+        request.session[f'payment_status_token_{payment.pk}'] = access_token
 
     if ajax:
-        return JsonResponse({'success': True, 'payment_id': payment.id, 'warning': warning})
+        data = {'success': True, 'payment_id': payment.id, 'warning': warning}
+        if access_token:
+            data.update({'access_type': 'PPPOE', 'access_token': access_token})
+        return JsonResponse(data)
 
     if warning:
         messages.warning(request, warning)
+    if access_token:
+        return redirect('billing:payment_waiting', payment_id=payment.id)
     messages.success(request, f"Reconnected  your {payment.package.name} package is active "
                                f"until {subscription.expiry_time:%d %b, %H:%M}.")
     return redirect(back)

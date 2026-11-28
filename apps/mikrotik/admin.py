@@ -2,8 +2,14 @@ from django.contrib import admin
 from django.utils import timezone
 from django.utils.html import format_html
 
-from .models import MikroTikRouter, MikroTikProfile, MikroTikJob, InternetSession
+from .models import MikroTikRouter, MikroTikSetup, MikroTikProfile, MikroTikJob, InternetSession
 from .services import get_mikrotik_service
+
+
+class MikroTikSetupInline(admin.StackedInline):
+    model = MikroTikSetup
+    extra = 0
+    max_num = 1
 
 
 @admin.register(MikroTikRouter)
@@ -17,6 +23,7 @@ class MikroTikRouterAdmin(admin.ModelAdmin):
         'cached_active_users', 'cached_active_sessions',
     )
     actions = ['test_connection']
+    inlines = [MikroTikSetupInline]
 
     def status_badge(self, obj):
         colors = {
@@ -51,8 +58,8 @@ class MikroTikRouterAdmin(admin.ModelAdmin):
 
 @admin.register(MikroTikProfile)
 class MikroTikProfileAdmin(admin.ModelAdmin):
-    list_display = ('profile_name', 'router', 'session_timeout', 'mapped_packages')
-    list_filter = ('router',)
+    list_display = ('profile_name', 'service_type', 'router', 'session_timeout', 'mapped_packages')
+    list_filter = ('service_type', 'router')
 
     def mapped_packages(self, obj):
         names = list(obj.packages.values_list('name', flat=True))

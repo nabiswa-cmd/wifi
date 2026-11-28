@@ -56,6 +56,7 @@ _BANDS = (
 )
 
 _MAC_RE = re.compile(r'^([0-9A-F]{2}:){5}[0-9A-F]{2}$')
+_USERNAME_RE = re.compile(r'^[A-Za-z0-9_.@-]{1,64}$')
 
 
 def classify(percent):
@@ -73,16 +74,21 @@ def percent_used(used_bytes, limit_mb):
 
 
 def _clean_sample(raw):
-    """Validate one agent-reported row; returns (mac, bytes_in, bytes_out) or None to skip it."""
+    """Validate a router counter row, keyed by MAC for Hotspot or username for PPPoE."""
     try:
-        mac = str(raw.get('mac_address', '')).upper().replace('-', ':')
         bytes_in = int(raw.get('bytes_in'))
         bytes_out = int(raw.get('bytes_out'))
     except (AttributeError, TypeError, ValueError):
         return None
-    if not _MAC_RE.match(mac) or bytes_in < 0 or bytes_out < 0:
+    if bytes_in < 0 or bytes_out < 0:
         return None
-    return mac, bytes_in, bytes_out
+    mac = str(raw.get('mac_address', '')).upper().replace('-', ':')
+    if _MAC_RE.fullmatch(mac):
+        return 'mac', mac, bytes_in, bytes_out
+    username = str(raw.get('username', '')).strip()
+    if _USERNAME_RE.fullmatch(username):
+        return 'username', username, bytes_in, bytes_out
+    return None
 
 
 def _delta(current, previous):
@@ -92,7 +98,7 @@ def _delta(current, previous):
     return current - previous if current >= previous else current
 
 
-def record_usage_samples(samples, now=None):
+def record_usage_samples(samples, now=None, router=None):
     """
     Fold one agent sample into the per-session totals, then check thresholds
     for the subscriptions that were touched. Idempotent: re-sending the same
@@ -105,19 +111,23 @@ def record_usage_samples(samples, now=None):
     for raw in samples or []:
         row = _clean_sample(raw)
         if row:
-            cleaned[row[0]] = row  # one row per MAC; last one wins
+            cleaned[row[:2]] = row  # one row per identifier; last one wins
 
     touched_subscriptions = {}
     updated = 0
-    for mac, bytes_in, bytes_out in cleaned.values():
+    for kind, identifier, bytes_in, bytes_out in cleaned.values():
         with transaction.atomic():
             # The device's current session is the most recent ACTIVE one on a live subscription.
-            session = (
-                InternetSession.objects.select_for_update()
-                .filter(mac_address=mac, status=InternetSession.Status.ACTIVE, subscription__isnull=False)
-                .order_by('-login_time', '-id')
-                .first()
+            sessions = InternetSession.objects.select_for_update().filter(
+                status=InternetSession.Status.ACTIVE, subscription__isnull=False,
             )
+            if kind == 'mac':
+                sessions = sessions.filter(mac_address=identifier)
+            else:
+                sessions = sessions.filter(mikrotik_username=identifier)
+            if router is not None:
+                sessions = sessions.filter(router=router)
+            session = sessions.order_by('-login_time', '-id').first()
             if session is None:
                 continue  # not one of our customers' devices (or no live session): nothing to attribute
             # Router "bytes-in" = received FROM the device = the customer's upload.

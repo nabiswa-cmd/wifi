@@ -1,90 +1,120 @@
-# NABISWA WIFI   on-site agent
+# LOGIC ISP MikroTik agent
 
-This is the piece that actually talks to your MikroTik RB941. It does NOT
-run on Railway   it runs on a small always-on machine on the same LAN as
-the router (a Raspberry Pi, an old laptop, a mini PC   anything that stays
-powered on and can reach the router's IP).
+The on-site agent runs on a computer that can reach one MikroTik router over
+the LAN. It polls the Django API for jobs, runs those jobs against its
+configured router, reports results, and sends router status and usage
+heartbeats. Each agent is tied to one router and one tenant.
 
-## Why a separate agent at all?
+## 1. Add and configure the router
 
-Railway (like Vercel) runs your Django app in the cloud. Your RB941 is on
-a local network behind your ISP's NAT/router, with no public IP. Cloud
-Django can't open a socket directly to it. So instead:
+Sign in to the business admin portal and open **MikroTik Routers**. Add the
+router, enter its API connection details, and complete the network form:
 
-1. Django writes a row to `MikroTikJob` whenever it needs the router to
-   do something ("create this hotspot user", "disconnect that one").
-2. This agent, sitting on the LAN, polls Django every few seconds for
-   pending jobs, executes them against the router over the RouterOS API,
-   and reports back.
-3. It also sends a heartbeat every cycle, with a snapshot of who's
-   currently online   this is what powers "is the router connected"
-   status in the dashboard.
+- Select RouterOS 6 or 7 and Hotspot, PPPoE, or both.
+- Enter the actual WAN and LAN interface names from `/interface print`.
+- Choose WAN addressing, LAN addressing, DHCP range, and DNS servers.
+- Review the generated commands and confirm they suit the router's existing
+  configuration.
 
-## 1. On the RB941 itself
+The setup screen only generates a preview; it does not connect to or configure
+the router. Back up first with `/export file=before-logic-setup`. The preview
+does not factory-reset or erase anything, but it creates RouterOS resources
+that may conflict with an existing setup. Do not paste it without reviewing it.
 
-Make sure the API service is enabled (it usually is by default):
-`IP > Services`   confirm `api` (port 8728) is enabled, or `api-ssl`
-(port 8729) if you want it encrypted. Create a dedicated API user rather
-than using the main `admin` account:
+The preview creates the network and requested Hotspot/PPPoE server resources
+and restricts the RouterOS API service to the configured LAN subnet. It does
+not create router users. Create a dedicated RouterOS user with the
+`read`, `write`, and `api` policies, and configure a strong password. The
+agent only needs to read router state and manage hotspot/PPPoE subscriber
+records; it does not need router-user management rights. Keep the router API
+reachable from the agent host on the selected API port.
 
-```
-/user add name=agent password=<strong-password> group=full
-```
+The PPPoE option sets up the RouterOS PPPoE server and address pool. To sell
+PPPoE packages, add a MikroTik profile with service type **PPPoE** and the
+exact existing RouterOS PPP profile name, then assign that mapping to each
+PPPoE package. The package profile's router must have PPPoE enabled in its
+setup. Successful payments and vouchers queue subscriber secrets for this
+router's agent; credentials are shown to the customer only after the agent
+reports that secret was created.
 
-Also make sure a HotSpot is already set up on the router (`IP > Hotspot >
-Hotspot Setup` wizard)   the agent manages *users* inside that hotspot
-server, it doesn't create the hotspot server itself.
+Keep `MIKROTIK_CREDENTIALS_KEY` (or `DJANGO_SECRET_KEY` when the former is
+unset) stable and identical across every web/worker instance. It derives
+subscriber passwords; changing it changes the password for every existing
+PPPoE account. Configure a dedicated router API account with permissions
+sufficient to read and write PPP secrets and read/remove active PPP sessions.
 
-## 2. On the on-site machine
+## 2. Install one agent per router
+
+On a computer on that router's LAN:
 
 ```bash
-git clone <your-repo-url> nabiswa-wifi
-cd nabiswa-wifi/agent
+git clone <your-repo-url> logic-isp
+cd logic-isp/agent
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
-nano .env   # fill in MIKROTIK_HOST/USERNAME/PASSWORD, DJANGO_BASE_URL, MIKROTIK_AGENT_API_KEY
+nano .env
 python agent.py
 ```
 
-You should see `Connected to router.` in the log. Leave it running   Ctrl+C
-stops it. For a machine that reboots on its own (power cuts are normal),
-install it as a systemd service so it survives reboots:
+On a Windows computer, use PowerShell from the supplied `agent` folder:
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env
+notepad .env
+.\.venv\Scripts\python.exe agent.py
+```
+
+Keep the process running during service hours. For unattended restart after
+reboot, configure Windows Task Scheduler to run
+`.\.venv\Scripts\python.exe agent.py` at startup, with the working directory
+set to the agent folder and the account that can read its `.env` file.
+
+Set the router host, API username/password, API port, and SSL choice in `.env`.
+Use the tenant-specific Django base URL. Copy `MIKROTIK_ROUTER_ID` and the
+one-time `MIKROTIK_AGENT_API_KEY` from the router setup page into the agent's
+private `.env`. Never commit or share this file. The raw per-router token is
+only shown when the router is created or its token is rotated; rotate it in the
+portal if it is lost or exposed, then restart the agent.
+
+The agent needs outbound HTTPS access to Django and LAN access to the
+configured router API. Do not expose the router API to the public internet.
+
+For a machine that should restart automatically, install the included
+`nabiswa-agent.service` systemd unit. Update its `WorkingDirectory`,
+`ExecStart`, `EnvironmentFile`, and `User` values for the install paths and
+account on that machine, then install and enable it:
 
 ```bash
-sudo useradd -r -s /bin/false nabiswa    # if it doesn't exist yet
-sudo mkdir -p /opt/nabiswa-wifi
-sudo cp -r ~/nabiswa-wifi/* /opt/nabiswa-wifi/
-sudo chown -R nabiswa:nabiswa /opt/nabiswa-wifi
-sudo cp /opt/nabiswa-wifi/agent/nabiswa-agent.service /etc/systemd/system/
+sudo cp nabiswa-agent.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now nabiswa-agent
-sudo journalctl -u nabiswa-agent -f   # watch logs
+sudo journalctl -u nabiswa-agent -f
 ```
 
-## 3. On Django (Railway)
+## 3. Check connectivity
 
-Set the matching environment variable so the two sides trust each other:
+After starting the agent, check the router's status and heartbeat time in the
+admin router list. A successful heartbeat verifies the agent-to-Django link
+and that the agent can read router state; job completion reflects the result
+reported by the agent.
 
-```
-MIKROTIK_AGENT_API_KEY=<same long random string as the agent's .env>
-```
+Troubleshooting:
 
-Then, in the Django admin (`/django-admin/`), create a `MikroTikRouter`
-row with `is_active=True` and the same host/username/password you gave
-the agent (Django doesn't call the router directly, but this record is
-what associates jobs and heartbeats with "the" active router   Section 13
-in the project's design notes).
+- **Unauthorized**: confirm the router ID and token match; rotate the token if
+  needed and restart that router's agent.
+- **No heartbeat**: check the service is running, the tenant-specific base URL
+  is correct, and outbound HTTPS is available.
+- **Router connection problem**: check the host, API port, SSL mode, API
+  service, user permissions, and LAN reachability from the agent.
+- **Jobs remain pending**: check the heartbeat for the same router and confirm
+  that its agent is running.
+- **PPPoE account is not ready**: check the package's PPPoE profile mapping,
+  router setup service mode, and the router agent's reported job failure.
 
-## Troubleshooting
-
-- **Dashboard says "no heartbeat received from the on-site agent yet"**  
-  the agent isn't running, can't reach `DJANGO_BASE_URL`, or the API key
-  doesn't match on both sides.
-- **Agent logs "Router connection problem"**   check `MIKROTIK_HOST` is
-  reachable from the agent machine (`ping 192.168.88.1`), that the `api`
-  service is enabled on the router, and the port/credentials are right.
-- **Jobs stay PENDING**   the agent polls `/api/mikrotik/jobs/pending/`
-  only for the router marked `is_active=True`; confirm there's exactly
-  one such row and it matches the router the agent is pointed at.
+The old shared `MIKROTIK_AGENT_API_KEY` setting is supported only for a
+single-tenant, single-active-router installation. Use a distinct router token
+for every agent, especially in a multi-tenant deployment.

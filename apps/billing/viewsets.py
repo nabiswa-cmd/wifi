@@ -5,8 +5,8 @@ from .serializers import PaymentSerializer, SubscriptionSerializer
 
 
 class PaymentViewSet(viewsets.ReadOnlyModelViewSet):
-    """Section 21: staff-only, read-only  payments are only ever mutated by
-    the (Phase 3) Daraja callback handler, never through this API."""
+    """Staff-only, read-only; payment status is changed by the billing flow
+    and Daraja callback, never through this API."""
     serializer_class = PaymentSerializer
     permission_classes = [HasRolePermission]
     required_permission = 'view_payments'

@@ -5,9 +5,13 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
+from django.db.models import Q
+
+from apps.tenants.managers import TenantScopedManager
+from apps.tenants.models import TenantOwnedModel, TenantScopedModel
 
 
-class Customer(models.Model):
+class Customer(TenantScopedModel):
     class Status(models.TextChoices):
         ACTIVE = 'ACTIVE', 'Active'
         SUSPENDED = 'SUSPENDED', 'Suspended'
@@ -19,10 +23,13 @@ class Customer(models.Model):
         null=True, blank=True,
         help_text='Optional: a customer can exist purely from a phone number until they register a login.',
     )
+    tenant = models.ForeignKey(
+        'tenants.Tenant', on_delete=models.PROTECT, related_name='customers', default=1,
+    )
     full_name = models.CharField(max_length=150)
-    phone_number = models.CharField(max_length=20, unique=True, db_index=True)
+    phone_number = models.CharField(max_length=20, db_index=True)
     email = models.EmailField(blank=True)
-    username = models.CharField(max_length=64, unique=True, blank=True, null=True)
+    username = models.CharField(max_length=64, blank=True, null=True)
 
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.ACTIVE)
     registration_date = models.DateTimeField(auto_now_add=True)
@@ -48,15 +55,25 @@ class Customer(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    objects = TenantScopedManager()
+
     class Meta:
         db_table = 'customers_customer'
         indexes = [models.Index(fields=['status']), models.Index(fields=['phone_number'])]
+        constraints = [
+            models.UniqueConstraint(fields=['tenant', 'phone_number'], name='unique_customer_phone_per_tenant'),
+            models.UniqueConstraint(
+                fields=['tenant', 'username'],
+                condition=Q(username__isnull=False),
+                name='unique_customer_username_per_tenant',
+            ),
+        ]
 
     def __str__(self):
         return f'{self.full_name} ({self.phone_number})'
 
 
-class Device(models.Model):
+class Device(TenantOwnedModel):
     class DeviceType(models.TextChoices):
         PHONE = 'PHONE', 'Phone'
         LAPTOP = 'LAPTOP', 'Laptop'

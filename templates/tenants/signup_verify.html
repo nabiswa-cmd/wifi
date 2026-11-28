@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Verify your email &middot; LOGIC ISP{% endblock %}
+{% block content %}
+<div class="grid" style="max-width:480px;margin:40px auto">
+  <div class="card">
+    <h1>Verify your email</h1>
+    <p>We sent a six-digit code to <strong>{{ email }}</strong>. It expires in 10 minutes.</p>
+    {% if error %}<p class="badge badge-danger" role="alert">{{ error }}</p>{% endif %}
+    <form method="post">
+      {% csrf_token %}
+      {{ form.as_p }}
+      <button class="btn" type="submit" name="action" value="verify">Verify email and create portal</button>
+    </form>
+    <form method="post" style="margin-top:16px">
+      {% csrf_token %}
+      <button class="btn" type="submit" name="action" value="resend">Send a new code</button>
+    </form>
+    <p><a href="{% url 'tenants:signup' %}">Start over</a></p>
+  </div>
+</div>
+{% endblock %}

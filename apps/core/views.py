@@ -9,27 +9,64 @@ from django.contrib.auth.decorators import login_required
 from django.core.management import call_command
 from django.db.models import Sum, Count, Q
 from django.db.models.functions import TruncMonth
-from django.http import HttpResponse, JsonResponse
+from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, render, redirect
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_http_methods, require_POST
+
+from apps.tenants.roles import staff_role_name
 
 
 def admin_login(request):
     """Staff login for the branded dashboard (Section 34)."""
     if request.method == 'POST':
+        identifier = request.POST.get('username', '').strip()
+        password = request.POST.get('password')
         user = authenticate(
             request,
-            username=request.POST.get('username'),
-            password=request.POST.get('password'),
+            username=identifier,
+            password=password,
         )
+        if user is None and '@' in identifier:
+            from apps.accounts.models import User
+
+            email_users = list(User._base_manager.filter(email__iexact=identifier)[:2])
+            if len(email_users) == 1:
+                user = authenticate(
+                    request,
+                    username=email_users[0].get_username(),
+                    password=password,
+                )
         if user is not None and user.is_staff_account:
+            from apps.tenants.models import Tenant, TenantMembership
+
+            if (
+                Tenant.objects.exclude(status=Tenant.Status.CLOSED).count() > 1
+                and not TenantMembership.objects.filter(
+                    tenant=request.tenant, user=user, is_active=True,
+                ).exists()
+            ):
+                return render(request, 'core/login.html', {
+                    'error': 'This account does not have access to this tenant portal.',
+                    'google_oauth_enabled': bool(
+                        settings.GOOGLE_OAUTH_CLIENT_ID and settings.GOOGLE_OAUTH_CLIENT_SECRET
+                    ),
+                }, status=403)
             login(request, user)
             return redirect('core:dashboard')
-        return render(request, 'core/login.html', {'error': 'Invalid credentials'})
-    return render(request, 'core/login.html')
+        return render(request, 'core/login.html', {
+            'error': 'Invalid credentials',
+            'google_oauth_enabled': bool(
+                settings.GOOGLE_OAUTH_CLIENT_ID and settings.GOOGLE_OAUTH_CLIENT_SECRET
+            ),
+        })
+    return render(request, 'core/login.html', {
+        'google_oauth_enabled': bool(
+            settings.GOOGLE_OAUTH_CLIENT_ID and settings.GOOGLE_OAUTH_CLIENT_SECRET
+        ),
+    })
 
 
 def _staff_required(user):
@@ -37,11 +74,8 @@ def _staff_required(user):
 
 
 def _staff_role_name(user):
-    """The acting staff user's Role name, or None if they have no active StaffProfile."""
-    profile = getattr(user, 'staff_profile', None)
-    if profile is None or not profile.is_active_staff:
-        return None
-    return profile.role.name
+    """The acting staff user's role for the resolved tenant."""
+    return staff_role_name(user)
 
 
 def _is_main_admin(user):
@@ -51,6 +85,12 @@ def _is_main_admin(user):
 def _can_view_revenue_dashboard(user):
     """Company and Shareholder roles only  see revenue_dashboard's docstring."""
     return user.is_authenticated and _staff_role_name(user) in ('SUPER_ADMIN', 'SHAREHOLDER')
+
+
+def _shareholder_for_user(user):
+    from apps.billing.models import Shareholder
+
+    return Shareholder.objects.filter(user=user).first()
 
 
 def _link(url_name, **params):
@@ -84,7 +124,7 @@ def dashboard(request):
         greeting = 'Good afternoon'
     else:
         greeting = 'Good evening'
-    my_shareholder = getattr(request.user, 'shareholder_profile', None)
+    my_shareholder = _shareholder_for_user(request.user)
     display_name = (
         (my_shareholder.full_name if my_shareholder else '')
         or request.user.get_full_name()
@@ -300,7 +340,7 @@ def revenue_dashboard(request):
     else:
         greeting = 'Good evening'
 
-    my_shareholder = getattr(request.user, 'shareholder_profile', None)
+    my_shareholder = _shareholder_for_user(request.user)
     display_name = (
         (my_shareholder.full_name if my_shareholder else '')
         or request.user.get_full_name()
@@ -428,7 +468,7 @@ def request_withdrawal(request):
     """
     from apps.billing.models import Payment, Shareholder, WithdrawalRequest
 
-    my_shareholder = getattr(request.user, 'shareholder_profile', None)
+    my_shareholder = _shareholder_for_user(request.user)
     back = f"{reverse('core:revenue_dashboard')}#my-earnings"
 
     if not my_shareholder:
@@ -537,7 +577,7 @@ def my_account(request):
     """
     from apps.billing.models import Shareholder
 
-    my_shareholder = getattr(request.user, 'shareholder_profile', None)
+    my_shareholder = _shareholder_for_user(request.user)
 
     if request.method == 'POST' and request.POST.get('form') == 'profile':
         full_name = (request.POST.get('full_name') or '').strip()
@@ -601,7 +641,7 @@ def request_share_increase(request):
     """
     from apps.billing.models import ShareIncreaseRequest
 
-    my_shareholder = getattr(request.user, 'shareholder_profile', None)
+    my_shareholder = _shareholder_for_user(request.user)
     back = f"{reverse('core:revenue_dashboard')}#increase-shares"
 
     if not my_shareholder:
@@ -858,7 +898,7 @@ def my_transactions(request):
     if not _can_view_revenue_dashboard(request.user):
         return HttpResponse('Forbidden.', status=403)
 
-    sh = getattr(request.user, 'shareholder_profile', None)
+    sh = _shareholder_for_user(request.user)
     if sh is None:
         messages.error(request, 'No shareholder record is linked to your account.')
         return redirect('core:revenue_dashboard')
@@ -975,6 +1015,45 @@ def update_subscription_cost(request):
     settings_row.save(update_fields=['subscription_cost', 'updated_at'])
     messages.success(request, f'Subscription cost updated to {settings_row.subscription_cost}.')
     return redirect('core:revenue_dashboard')
+
+
+@login_required(login_url='core:admin_login')
+@require_http_methods(['GET', 'POST'])
+def tenant_payout_settings(request):
+    if staff_role_name(request.user, request.tenant) not in ('ADMIN', 'SUPER_ADMIN'):
+        return HttpResponseForbidden('Only tenant administrators can manage settlement details.')
+
+    from apps.core.audit import log_action
+    from apps.tenants.forms import TenantPayoutProfileForm
+    from apps.tenants.models import TenantPayoutProfile
+
+    payout_profile, _ = TenantPayoutProfile.objects.get_or_create(tenant=request.tenant)
+    if request.method == 'POST':
+        form = TenantPayoutProfileForm(request.POST, instance=payout_profile)
+        if form.is_valid():
+            payout_profile = form.save(commit=False)
+            payout_profile.tenant = request.tenant
+            payout_profile.save()
+            log_action(
+                request.user,
+                'UPDATE_TENANT_PAYOUT_DETAILS',
+                payout_profile,
+                new_value={
+                    'method': payout_profile.method,
+                    'destination_configured': bool(payout_profile.destination),
+                },
+                ip_address=request.META.get('REMOTE_ADDR'),
+            )
+            messages.success(request, 'Manual settlement details saved.')
+            return redirect('core:tenant_payout_settings')
+    else:
+        form = TenantPayoutProfileForm(instance=payout_profile)
+
+    return render(request, 'core/tenant_payout_settings.html', {
+        'form': form,
+        'tenant': request.tenant,
+    })
+
 
 @login_required(login_url='core:admin_login')
 def payment_management(request):
@@ -1642,7 +1721,7 @@ def decide_time_adjustment_request(request, request_id):
 def run_scheduled_tasks(request):
     """
     HTTP-triggerable equivalent of `worker.py`'s loop, for anyone using an
-    external scheduler (e.g. cron-job.org) instead of a Railway worker
+    external scheduler (e.g. cron) instead of the persistent worker process
     service. Protected by INTERNAL_TASK_TOKEN   never call this without
     it, it will happily expire subscriptions and disable customers on
     every hit otherwise.
@@ -1842,7 +1921,9 @@ def fup_monitor(request):
     else:
         selected = ''
 
-    router = MikroTikRouter.objects.filter(is_active=True).first()
+    router = MikroTikRouter.objects.filter(
+        is_active=True, last_checked_at__isnull=False,
+    ).order_by('-last_checked_at', '-id').first()
     for r in rows:
         r['used_h'] = fup.human_bytes(r['used'])
         r['up_h'] = fup.human_bytes(r['uploaded'])

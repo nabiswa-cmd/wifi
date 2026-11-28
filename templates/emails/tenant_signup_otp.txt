@@ -1,0 +1,9 @@
+Hello {{ owner_name }},
+
+Use this code to verify your email and create the LOGIC ISP admin portal for {{ business_name }}:
+
+{{ code }}
+
+This code expires in {{ expires_minutes }} minutes. If you did not request this, you can ignore this email.
+
+LOGIC ISP

@@ -3,9 +3,9 @@
 """
 Billing app: Payment + Subscription, the heart of Sections 10-12, 32.
 
-Hard rule encoded here: Subscription.activate() is only ever called from
-the M-Pesa callback handler (Phase 3) after Daraja confirms success  never
-from the STK-push-initiation view, and never from client-reported status.
+Hard rule encoded here: subscriptions are activated only after confirmed
+payment success, never from the STK-push-initiation view or client-reported
+status.
 """
 from decimal import Decimal
 
@@ -14,6 +14,10 @@ from decimal import Decimal
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
+from apps.tenants.managers import TenantScopedManager
+from apps.tenants.context import get_current_tenant
+from apps.tenants.models import TenantOwnedModel, TenantScopedModel
+from apps.mikrotik.credentials import access_token_hash, new_access_token
 
 # Flat monthly platform/subscription cost deducted from Company Revenue
 # before the remainder is split among shareholders (see Shareholder below).
@@ -21,7 +25,7 @@ from django.utils import timezone
 # business figure, not deployment config  change here if it's ever revised.
 SUBSCRIPTION_COST = Decimal('5500.00')
 
-class Payment(models.Model):
+class Payment(TenantScopedModel):
     class Status(models.TextChoices):
         PENDING = 'PENDING', 'Pending'
         SUCCESS = 'SUCCESS', 'Success'
@@ -30,6 +34,9 @@ class Payment(models.Model):
         TIMEOUT = 'TIMEOUT', 'Timeout'
         REFUNDED = 'REFUNDED', 'Refunded'
 
+    tenant = models.ForeignKey(
+        'tenants.Tenant', on_delete=models.PROTECT, related_name='payments', default=1,
+    )
     customer = models.ForeignKey('customers.Customer', on_delete=models.PROTECT, related_name='payments')
     package = models.ForeignKey('packages.InternetPackage', on_delete=models.PROTECT, related_name='payments')
 
@@ -51,9 +58,12 @@ class Payment(models.Model):
 
     status = models.CharField(max_length=15, choices=Status.choices, default=Status.PENDING, db_index=True)
     raw_callback_payload = models.JSONField(blank=True, null=True)
+    access_token_hash = models.CharField(max_length=64, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    objects = TenantScopedManager()
 
     class Meta:
         db_table = 'billing_payment'
@@ -61,6 +71,11 @@ class Payment(models.Model):
 
     def __str__(self):
         return f'{self.customer} - KSh {self.amount} ({self.status})'
+
+    def issue_access_token(self):
+        token = new_access_token()
+        self.access_token_hash = access_token_hash(token)
+        return token
 
     def mark_success(self, receipt: str, transaction_time, raw_payload: dict):
         """
@@ -79,7 +94,7 @@ class Payment(models.Model):
                                   'raw_callback_payload', 'updated_at'])
 
 
-class Subscription(models.Model):
+class Subscription(TenantScopedModel):
     class Status(models.TextChoices):
         PENDING = 'PENDING', 'Pending'
         ACTIVE = 'ACTIVE', 'Active'
@@ -92,6 +107,9 @@ class Subscription(models.Model):
         VOUCHER = 'VOUCHER', 'Voucher'
         MANUAL = 'MANUAL', 'Manual (staff)'
 
+    tenant = models.ForeignKey(
+        'tenants.Tenant', on_delete=models.PROTECT, related_name='subscriptions', default=1,
+    )
     customer = models.ForeignKey('customers.Customer', on_delete=models.PROTECT, related_name='subscriptions')
     package = models.ForeignKey('packages.InternetPackage', on_delete=models.PROTECT, related_name='subscriptions')
     payment = models.OneToOneField(
@@ -110,6 +128,8 @@ class Subscription(models.Model):
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    objects = TenantScopedManager()
 
     class Meta:
         db_table = 'billing_subscription'
@@ -137,16 +157,24 @@ class Subscription(models.Model):
         sessions = list(
             self.sessions.filter(status=InternetSession.Status.ACTIVE).select_related('router')
         )
+        profile = getattr(self.package, 'mikrotik_profile', None)
+        pppoe = bool(profile and profile.service_type == profile.ServiceType.PPPOE)
         for session in sessions:
             router = session.router
-            if router and session.mac_address:
+            if router and (session.mac_address or session.mikrotik_username):
                 try:
-                    get_mikrotik_service(router).disable_user(session.mac_address)
-                    get_mikrotik_service(router).unbypass_mac(session.mac_address)
+                    service = get_mikrotik_service(router)
+                    if pppoe:
+                        username = session.mikrotik_username or session.mac_address
+                        service.disable_pppoe_user(username)
+                        service.disconnect_pppoe_user(username)
+                    else:
+                        service.disable_user(session.mac_address)
+                        service.unbypass_mac(session.mac_address)
                 except MikroTikConnectionError as exc:
                     logger.warning(
                         'Could not queue disable/unbypass for subscription %s, '
-                        'device %s: %s', self.id, session.mac_address, exc,
+                        'device %s: %s', self.id, session.mikrotik_username or session.mac_address, exc,
                     )
             session.status = InternetSession.Status.CLOSED
             session.logout_time = now
@@ -233,7 +261,7 @@ class Subscription(models.Model):
         return new_sub
 
 
-class Shareholder(models.Model):
+class Shareholder(TenantOwnedModel):
     """
     One row per shareholder. Deliberately separate from StaffProfile: a
     shareholder's login/role gates WHICH revenue dashboard they land on
@@ -245,8 +273,8 @@ class Shareholder(models.Model):
     shareholder's own view of this data is restricted, in the view
     layer, to their own single row plus company-wide totals.
     """
-    user = models.OneToOneField(
-        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='shareholder_profile'
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='shareholders'
     )
     full_name = models.CharField(max_length=150, blank=True)
     share_quantity = models.PositiveIntegerField(default=0)
@@ -276,6 +304,9 @@ class Shareholder(models.Model):
     class Meta:
         db_table = 'billing_shareholder'
         ordering = ['-percentage']
+        constraints = [
+            models.UniqueConstraint(fields=['tenant', 'user'], name='unique_shareholder_user_per_tenant'),
+        ]
 
     def __str__(self):
         return self.full_name or self.user.get_username()
@@ -324,7 +355,7 @@ class Shareholder(models.Model):
         return remaining if remaining > 0 else Decimal('0.00')
 
 
-class WithdrawalRequest(models.Model):
+class WithdrawalRequest(TenantOwnedModel):
     """
     A shareholder's request to withdraw their earnings for a given
     calendar month. Payouts are manual for now  the Company sends the
@@ -391,7 +422,7 @@ class WithdrawalRequest(models.Model):
         self.save(update_fields=['status', 'decided_by', 'decided_at', 'rejection_reason', 'updated_at'])
 
 
-class ShareIncreaseRequest(models.Model):
+class ShareIncreaseRequest(TenantOwnedModel):
     """
     A shareholder asking to grow their stake by contributing more capital.
     This is the ONLY path by which Shareholder.share_quantity or
@@ -478,7 +509,7 @@ class ShareIncreaseRequest(models.Model):
         self.save(update_fields=['status', 'decided_by', 'decided_at', 'rejection_reason', 'updated_at'])
 
 
-class EarningsPeriod(models.Model):
+class EarningsPeriod(TenantOwnedModel):
     """
     One earnings/billing cycle, named after the month it starts in
     ("September earnings"). Replaces the hard-coded "1st of the calendar
@@ -513,6 +544,13 @@ class EarningsPeriod(models.Model):
     class Meta:
         db_table = 'billing_earningsperiod'
         ordering = ['-start_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['tenant'],
+                condition=models.Q(end_at__isnull=True),
+                name='one_open_earnings_period_per_tenant',
+            ),
+        ]
 
     def __str__(self):
         return self.label
@@ -542,18 +580,24 @@ class EarningsPeriod(models.Model):
         ships), start one on the 1st of the current month so the numbers
         the dashboard shows today don't suddenly change.
         """
-        period = cls.objects.filter(end_at__isnull=True).order_by('-start_at').first()
+        tenant = get_current_tenant()
+        tenant_id = tenant.pk if tenant is not None else 1
+        period = cls.objects.filter(tenant_id=tenant_id, end_at__isnull=True).order_by('-start_at').first()
         if period:
             return period
         import datetime as _dt
         today = timezone.localdate()
         first = timezone.make_aware(_dt.datetime(today.year, today.month, 1))
-        return cls.objects.create(label=cls.default_label(first), start_at=first)
+        return cls.objects.create(tenant_id=tenant_id, label=cls.default_label(first), start_at=first)
 
     def compute_mpesa_revenue(self, until=None):
         """Successful M-Pesa revenue inside this period (never failed/pending payments)."""
         end = self.end_at or until
-        qs = Payment.objects.filter(status=Payment.Status.SUCCESS, created_at__gte=self.start_at)
+        qs = Payment.objects.filter(
+            tenant_id=self.tenant_id,
+            status=Payment.Status.SUCCESS,
+            created_at__gte=self.start_at,
+        )
         if end is not None:
             qs = qs.filter(created_at__lt=end)
         return qs.aggregate(total=models.Sum('amount'))['total'] or Decimal('0.00')
@@ -572,7 +616,7 @@ class EarningsPeriod(models.Model):
         return self.compute_mpesa_revenue(until) + self.adjustment_total()
 
 
-class EarningsAdjustment(models.Model):
+class EarningsAdjustment(TenantOwnedModel):
     """
     A manual increase (+) or reduction (-) to one cycle's displayed M-Pesa
     earnings. The system still calculates the real total from every
@@ -599,7 +643,7 @@ class EarningsAdjustment(models.Model):
         return f'{self.amount:+} - {self.note}'
 
 
-class ShareholderPayout(models.Model):
+class ShareholderPayout(TenantOwnedModel):
     """
     What one shareholder is owed from one CLOSED period, frozen when the
     period was closed (percentage + earnings) so a later share increase
@@ -631,7 +675,7 @@ class ShareholderPayout(models.Model):
         return f'{self.shareholder} - {self.period} ({self.status})'
 
 
-class WalletAdjustment(models.Model):
+class WalletAdjustment(TenantOwnedModel):
     """
     Manual correction to the company wallet, entered by the Company only
     (e.g. "opening balance" or a subscription paid before the system
@@ -655,7 +699,7 @@ class WalletAdjustment(models.Model):
         return f'{self.amount} - {self.note}'
 
 
-class FUPAlert(models.Model):
+class FUPAlert(TenantOwnedModel):
     """
     One warning per (subscription, threshold). MONITORING ONLY: creating one
     of these never touches the customer's access or speed.

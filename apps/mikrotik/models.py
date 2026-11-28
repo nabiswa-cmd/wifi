@@ -4,12 +4,17 @@ MikroTik app: router config, profile mapping, and live session records
 isn't reachable, connection_status just says so.
 """
 from decimal import Decimal
+import hashlib
+import secrets
 
 from django.conf import settings
 from django.db import models
 
+from apps.tenants.managers import TenantScopedManager
+from apps.tenants.models import TenantOwnedModel, TenantScopedModel
 
-class MikroTikRouter(models.Model):
+
+class MikroTikRouter(TenantScopedModel):
     class ConnectionStatus(models.TextChoices):
         UNKNOWN = 'UNKNOWN', 'Unknown'
         CONNECTED = 'CONNECTED', 'Connected'
@@ -19,11 +24,15 @@ class MikroTikRouter(models.Model):
         ERROR = 'ERROR', 'Error'
 
     name = models.CharField(max_length=100)
+    tenant = models.ForeignKey(
+        'tenants.Tenant', on_delete=models.PROTECT, related_name='routers', default=1,
+    )
     host = models.CharField(max_length=255, help_text='IP address or hostname')
     api_port = models.PositiveIntegerField(default=8728)
     username = models.CharField(max_length=100)
     # Never exposed to any serializer that reaches the frontend (Section 14).
     password = models.CharField(max_length=255)
+    agent_token_hash = models.CharField(max_length=64, blank=True, null=True, unique=True)
     use_ssl = models.BooleanField(default=False, help_text='Use the encrypted API port (normally 8729)')
     is_active = models.BooleanField(default=True)
 
@@ -41,17 +50,71 @@ class MikroTikRouter(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    objects = TenantScopedManager()
+
     class Meta:
         db_table = 'mikrotik_router'
 
     def __str__(self):
         return f'{self.name} ({self.host})'
 
+    def issue_agent_token(self):
+        token = secrets.token_urlsafe(32)
+        self.agent_token_hash = hashlib.sha256(token.encode('utf-8')).hexdigest()
+        return token
 
-class MikroTikProfile(models.Model):
-    """The MikroTik-side HotSpot user profile name a package maps to
-    (Section 15)  e.g. Django '5 Hours' -> MikroTik '5-HOUR-5MBPS'."""
+    @staticmethod
+    def hash_agent_token(token):
+        return hashlib.sha256(token.encode('utf-8')).hexdigest()
+
+
+class MikroTikSetup(TenantOwnedModel):
+    class WanMode(models.TextChoices):
+        DHCP = 'DHCP', 'Automatic DHCP'
+        STATIC = 'STATIC', 'Static IP'
+
+    class RouterOSVersion(models.TextChoices):
+        V6 = '6', 'RouterOS 6'
+        V7 = '7', 'RouterOS 7'
+
+    class ServiceMode(models.TextChoices):
+        HOTSPOT = 'HOTSPOT', 'Hotspot'
+        PPPOE = 'PPPOE', 'PPPoE'
+        BOTH = 'BOTH', 'Hotspot and PPPoE'
+
+    router = models.OneToOneField(MikroTikRouter, on_delete=models.CASCADE, related_name='setup')
+    routeros_version = models.CharField(max_length=1, choices=RouterOSVersion.choices, default=RouterOSVersion.V7)
+    service_mode = models.CharField(max_length=10, choices=ServiceMode.choices, default=ServiceMode.HOTSPOT)
+    wan_mode = models.CharField(max_length=6, choices=WanMode.choices, default=WanMode.DHCP)
+    wan_interface = models.CharField(max_length=64)
+    wan_address = models.CharField(max_length=32, blank=True)
+    wan_gateway = models.GenericIPAddressField(blank=True, null=True, protocol='IPv4')
+    lan_interface = models.CharField(max_length=64)
+    bridge_name = models.CharField(max_length=64, default='br-wifi')
+    lan_address = models.CharField(max_length=32, default='10.20.0.1/24')
+    dhcp_range = models.CharField(max_length=64, default='10.20.0.10-10.20.0.254')
+    dns_servers = models.CharField(max_length=128, default='1.1.1.1,8.8.8.8')
+    hotspot_dns_name = models.CharField(max_length=100, blank=True, default='wifi.example.net')
+    pppoe_service_name = models.CharField(max_length=64, blank=True, default='logic-pppoe')
+    pppoe_pool_range = models.CharField(max_length=64, blank=True, default='10.30.0.10-10.30.0.254')
+    pppoe_local_address = models.CharField(max_length=32, default='10.30.0.1/24')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'mikrotik_setup'
+
+    def __str__(self):
+        return f'{self.router} setup'
+
+class MikroTikProfile(TenantOwnedModel):
+    """RouterOS profile mapping for a package's access service."""
+
+    class ServiceType(models.TextChoices):
+        HOTSPOT = 'HOTSPOT', 'Hotspot'
+        PPPOE = 'PPPOE', 'PPPoE'
+
     router = models.ForeignKey(MikroTikRouter, on_delete=models.CASCADE, related_name='profiles')
+    service_type = models.CharField(max_length=8, choices=ServiceType.choices, default=ServiceType.HOTSPOT)
     profile_name = models.CharField(max_length=100, help_text='Exact profile name as configured on the router')
     rate_limit = models.CharField(max_length=50, blank=True, help_text="e.g. '2M/5M'")
     session_timeout = models.CharField(max_length=20, blank=True, help_text="e.g. '01:00:00'")
@@ -59,18 +122,21 @@ class MikroTikProfile(models.Model):
     class Meta:
         db_table = 'mikrotik_profile'
         constraints = [
-            models.UniqueConstraint(fields=['router', 'profile_name'], name='unique_router_profile')
+            models.UniqueConstraint(
+                fields=['router', 'service_type', 'profile_name'],
+                name='unique_router_service_profile',
+            )
         ]
 
     def __str__(self):
-        return f'{self.profile_name} @ {self.router.name}'
+        return f'{self.profile_name} ({self.service_type}) @ {self.router.name}'
 
 
-class MikroTikJob(models.Model):
+class MikroTikJob(TenantOwnedModel):
     """
     A queued instruction for the on-site agent to execute against the
     real router over the LAN (see agent/agent.py). Django can never talk
-    to the router directly (it's on Vercel, the router is on-site behind
+    to the router directly (the router is on-site behind
     NAT)   this table is the bridge. RouterOSBackend below only ever
     writes rows here; only the agent ever marks them DONE/FAILED.
     """
@@ -85,6 +151,11 @@ class MikroTikJob(models.Model):
         SET_SESSION_TIMEOUT = 'SET_SESSION_TIMEOUT', 'Set session timeout'
         BYPASS_MAC = 'BYPASS_MAC', 'Grant a device internet without hotspot login'
         UNBYPASS_MAC = 'UNBYPASS_MAC', 'Revoke a bypassed device'
+        CREATE_PPPOE_SECRET = 'CREATE_PPPOE_SECRET', 'Create PPPoE subscriber'
+        DISABLE_PPPOE_SECRET = 'DISABLE_PPPOE_SECRET', 'Disable PPPoE subscriber'
+        ACTIVATE_PPPOE_SECRET = 'ACTIVATE_PPPOE_SECRET', 'Re-enable PPPoE subscriber'
+        DELETE_PPPOE_SECRET = 'DELETE_PPPOE_SECRET', 'Delete PPPoE subscriber'
+        DISCONNECT_PPPOE_USER = 'DISCONNECT_PPPOE_USER', 'Disconnect PPPoE subscriber'
 
     class Status(models.TextChoices):
         PENDING = 'PENDING', 'Pending'
@@ -92,7 +163,7 @@ class MikroTikJob(models.Model):
         FAILED = 'FAILED', 'Failed'
 
     router = models.ForeignKey(MikroTikRouter, on_delete=models.CASCADE, related_name='jobs')
-    job_type = models.CharField(max_length=20, choices=JobType.choices)
+    job_type = models.CharField(max_length=32, choices=JobType.choices)
     payload = models.JSONField()
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
     result_detail = models.TextField(blank=True)
@@ -108,7 +179,7 @@ class MikroTikJob(models.Model):
         return f'{self.job_type} ({self.status}) @ {self.router.name}'
 
 
-class InternetSession(models.Model):
+class InternetSession(TenantOwnedModel):
     """
     Database record of a session. Deliberately separate from whatever
     MikroTik reports live (Section 17): this table is the historical/billing

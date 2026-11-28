@@ -5,11 +5,10 @@ else may import librouteros or open a socket directly.
 
 Design:
 - `MikroTikBackend` is the interface every real backend implements.
-- `NullMikroTikBackend` is what runs today: it performs no network I/O and
-  is honest about that (Section 36  never fake live data).
-- A future `RouterOSBackend` (using `librouteros` or the REST API on newer
-  RouterOS) implements the same interface and is swapped in via
-  `get_mikrotik_service()` without touching billing/customers code.
+- `RouterOSBackend` queues work for the on-site agent; Django never opens a
+  connection to the router itself.
+- `NullMikroTikBackend` is used when no active router is configured and
+  reports that state explicitly rather than faking live data.
 """
 from dataclasses import dataclass
 from typing import Optional
@@ -26,8 +25,7 @@ class RouterStatus:
 
 
 class MikroTikBackend:
-    """Interface. Every method below is a no-op contract until a real
-    backend is wired up in Phase 4."""
+    """Interface implemented by the queued RouterOS and null backends."""
 
     def __init__(self, router):
         self.router = router  # apps.mikrotik.models.MikroTikRouter
@@ -80,13 +78,27 @@ class MikroTikBackend:
     def unbypass_mac(self, mac_address: str):
         raise NotImplementedError
 
+    def create_pppoe_secret(self, username: str, password: str, profile_name: str):
+        raise NotImplementedError
+
+    def disable_pppoe_user(self, username: str):
+        raise NotImplementedError
+
+    def activate_pppoe_user(self, username: str):
+        raise NotImplementedError
+
+    def delete_pppoe_user(self, username: str):
+        raise NotImplementedError
+
+    def disconnect_pppoe_user(self, username: str):
+        raise NotImplementedError
+
 
 class NullMikroTikBackend(MikroTikBackend):
     """
-    Active backend until a physical router is configured and Phase 4 lands.
-    Every method fails loudly and explicitly rather than pretending to
-    succeed  billing must never assume Internet was granted just because
-    a payment succeeded (Section 10/32).
+    Fallback when no active router is configured. Every operation fails
+    explicitly rather than pretending to succeed; billing must never
+    assume Internet was granted just because a payment succeeded.
     """
 
     def connect(self):
@@ -137,6 +149,85 @@ class NullMikroTikBackend(MikroTikBackend):
     def unbypass_mac(self, mac_address: str):
         raise MikroTikConnectionError('MikroTik not connected.')
 
+    def create_pppoe_secret(self, username: str, password: str, profile_name: str):
+        raise MikroTikConnectionError('MikroTik not connected.')
+
+    def disable_pppoe_user(self, username: str):
+        raise MikroTikConnectionError('MikroTik not connected.')
+
+    def activate_pppoe_user(self, username: str):
+        raise MikroTikConnectionError('MikroTik not connected.')
+
+    def delete_pppoe_user(self, username: str):
+        raise MikroTikConnectionError('MikroTik not connected.')
+
+    def disconnect_pppoe_user(self, username: str):
+        raise MikroTikConnectionError('MikroTik not connected.')
+
+
+def _pppoe_configuration(subscription):
+    from .models import MikroTikSetup
+
+    profile = getattr(subscription.package, 'mikrotik_profile', None)
+    if not profile or profile.service_type != profile.ServiceType.PPPOE:
+        return None, None, 'This package is not mapped to a PPPoE RouterOS profile.'
+    router = profile.router
+    if not router.is_active or router.tenant_id != subscription.tenant_id:
+        return None, None, 'This package has no active PPPoE router in this business.'
+    try:
+        setup = router.setup
+    except MikroTikSetup.DoesNotExist:
+        return None, None, 'Complete the router setup and enable PPPoE before provisioning subscribers.'
+    if setup.service_mode not in (setup.ServiceMode.PPPOE, setup.ServiceMode.BOTH):
+        return None, None, 'Enable PPPoE in the router setup before provisioning subscribers.'
+    return profile, router, None
+
+
+def connect_pppoe_subscription(subscription, payment=None, voucher=None):
+    """Provision a package's PPPoE credential without storing its password."""
+    from django.db import transaction
+    from django.utils import timezone
+    from apps.mikrotik.credentials import pppoe_credentials
+    from .models import InternetSession, MikroTikJob
+
+    if not subscription.is_currently_entitled():
+        return 'This subscription is not currently entitled.'
+    profile, router, warning = _pppoe_configuration(subscription)
+    if warning:
+        return warning
+
+    username, password = pppoe_credentials(subscription)
+    with transaction.atomic():
+        subscription.mikrotik_username = username
+        subscription.save(update_fields=['mikrotik_username', 'updated_at'])
+        if not InternetSession.objects.filter(
+            subscription=subscription, router=router,
+            mikrotik_username=username, status=InternetSession.Status.ACTIVE,
+        ).exists():
+            InternetSession.objects.create(
+                customer=subscription.customer,
+                subscription=subscription,
+                payment=payment,
+                voucher=voucher,
+                router=router,
+                mikrotik_username=username,
+                login_time=timezone.now(),
+                status=InternetSession.Status.ACTIVE,
+            )
+
+        latest_job = MikroTikJob.objects.filter(
+            router=router,
+            job_type=MikroTikJob.JobType.CREATE_PPPOE_SECRET,
+            payload__username=username,
+        ).order_by('-created_at').first()
+        if latest_job and latest_job.status in (
+            MikroTikJob.Status.PENDING, MikroTikJob.Status.DONE,
+        ):
+            return None
+        get_mikrotik_service(router).create_pppoe_secret(
+            username=username, password=password, profile_name=profile.profile_name,
+        )
+    return None
 
 def connect_payment_device(request, payment):
     """
@@ -165,8 +256,17 @@ def connect_payment_device(request, payment):
     from django.db import transaction
     from django.utils import timezone
     from apps.billing.models import Subscription
-    from .models import InternetSession, MikroTikJob, MikroTikRouter
+    from .models import InternetSession, MikroTikJob
     import re
+
+    subscription = getattr(payment, 'subscription', None) or Subscription.objects.filter(
+        customer=payment.customer, package=payment.package, status=Subscription.Status.ACTIVE,
+        expiry_time__gt=timezone.now(),
+    ).order_by('-expiry_time').first()
+    if subscription:
+        profile = getattr(subscription.package, 'mikrotik_profile', None)
+        if profile and profile.service_type == profile.ServiceType.PPPOE:
+            return connect_pppoe_subscription(subscription, payment=payment)
 
     raw_mac = (request.GET.get('mac') or request.POST.get('mac') or '').upper().replace('-', ':')
     new_mac = raw_mac if re.fullmatch(r'([0-9A-F]{2}:){5}[0-9A-F]{2}', raw_mac) else ''
@@ -194,7 +294,14 @@ def connect_payment_device(request, payment):
             request.META.get('HTTP_X_FORWARDED_FOR', '').split(',')[0].strip()
             or request.META.get('REMOTE_ADDR')
         )
-        router = MikroTikRouter.objects.filter(is_active=True).first()
+        mikrotik_profile = getattr(subscription.package, 'mikrotik_profile', None)
+        router = None
+        if (
+            mikrotik_profile
+            and mikrotik_profile.router.is_active
+            and mikrotik_profile.router.tenant_id == subscription.tenant_id
+        ):
+            router = mikrotik_profile.router
         warning = None
 
         InternetSession.objects.update_or_create(
@@ -215,40 +322,34 @@ def connect_payment_device(request, payment):
         # anything about the old device, so the waiting customer is never
         # delayed by cleanup work for a different device.
         if router:
-            mikrotik_profile = subscription.package.mikrotik_profile
-            if not mikrotik_profile or mikrotik_profile.router_id != router.id:
-                warning = (
-                    f"Your account is valid and your time is reserved, but the "
-                    f"\u201c{subscription.package.name}\u201d package has no MikroTik "
-                    f"profile configured for this router. Set Package \u2192 MikroTik "
-                    f"Profile in admin, then reconnect."
+            try:
+                get_mikrotik_service(router).bypass_mac(
+                    new_mac, comment=f'payment{payment.id} until {subscription.expiry_time}',
                 )
-            else:
-                try:
-                    get_mikrotik_service(router).bypass_mac(
-                        new_mac, comment=f'payment{payment.id} until {subscription.expiry_time}',
-                    )
-                except MikroTikConnectionError:
+            except MikroTikConnectionError:
+                warning = ("Your account is valid and your time is reserved, but we "
+                           "couldn't reach the router to get you online just now. "
+                           "Try again in a minute, or contact support.")
+            try:
+                job = get_mikrotik_service(router).create_user(
+                    username=new_mac, password=new_mac,
+                    profile_name=mikrotik_profile.profile_name, mac_address=new_mac,
+                )
+                if job and job.status == MikroTikJob.Status.FAILED and not warning:
+                    warning = (f"We couldn't get you online automatically "
+                               f"({job.result_detail or 'router error'}). "
+                               f"Try reconnecting to the WiFi in a minute, or contact support.")
+            except MikroTikConnectionError:
+                if not warning:
                     warning = ("Your account is valid and your time is reserved, but we "
                                "couldn't reach the router to get you online just now. "
                                "Try again in a minute, or contact support.")
-                try:
-                    job = get_mikrotik_service(router).create_user(
-                        username=new_mac, password=new_mac,
-                        profile_name=mikrotik_profile.profile_name, mac_address=new_mac,
-                    )
-                    if job and job.status == MikroTikJob.Status.FAILED and not warning:
-                        warning = (f"We couldn't get you online automatically "
-                                   f"({job.result_detail or 'router error'}). "
-                                   f"Try reconnecting to the WiFi in a minute, or contact support.")
-                except MikroTikConnectionError:
-                    if not warning:
-                        warning = ("Your account is valid and your time is reserved, but we "
-                                   "couldn't reach the router to get you online just now. "
-                                   "Try again in a minute, or contact support.")
         else:
-            warning = ("Your account is valid and your time is reserved, but no router "
-                       "is configured yet, so we can't get you online automatically.")
+            warning = (
+                f"Your account is valid and your time is reserved, but the "
+                f"\u201c{subscription.package.name}\u201d package is not mapped to an active "
+                f"MikroTik router in this business."
+            )
 
         # SECONDARY: release the old device, strictly after the new
         # device's bypass job is already ahead of it in the queue. Case A
@@ -257,8 +358,9 @@ def connect_payment_device(request, payment):
             old_session = InternetSession.objects.filter(
                 payment=payment, mac_address=old_mac, status=InternetSession.Status.ACTIVE,
             ).first()
-            if router:
-                service = get_mikrotik_service(router)
+            old_router = old_session.router if old_session and old_session.router_id else router
+            if old_router:
+                service = get_mikrotik_service(old_router)
                 try:
                     service.unbypass_mac(old_mac)
                     service.disconnect_user(old_mac)
@@ -285,8 +387,14 @@ def connect_voucher_device(request, voucher):
     from django.db import transaction
     from django.utils import timezone
     from apps.billing.models import Subscription
-    from .models import InternetSession, MikroTikRouter
+    from .models import InternetSession
     import re
+
+    subscription = Subscription.objects.filter(voucher=voucher).order_by('-created_at').first()
+    if subscription:
+        profile = getattr(subscription.package, 'mikrotik_profile', None)
+        if profile and profile.service_type == profile.ServiceType.PPPOE:
+            return connect_pppoe_subscription(subscription, voucher=voucher)
 
     raw_mac = (request.GET.get('mac') or request.POST.get('mac') or '').upper().replace('-', ':')
     new_mac = raw_mac if re.fullmatch(r'([0-9A-F]{2}:){5}[0-9A-F]{2}', raw_mac) else ''
@@ -312,7 +420,14 @@ def connect_voucher_device(request, voucher):
             request.META.get('HTTP_X_FORWARDED_FOR', '').split(',')[0].strip()
             or request.META.get('REMOTE_ADDR')
         )
-        router = MikroTikRouter.objects.filter(is_active=True).first()
+        mikrotik_profile = getattr(subscription.package, 'mikrotik_profile', None)
+        router = None
+        if (
+            mikrotik_profile
+            and mikrotik_profile.router.is_active
+            and mikrotik_profile.router.tenant_id == subscription.tenant_id
+        ):
+            router = mikrotik_profile.router
         warning = None
 
         # The session (and its login_time) MUST be written BEFORE the
@@ -335,29 +450,24 @@ def connect_voucher_device(request, voucher):
         # device is real but genuinely secondary   it must never delay
         # granting access to the device that's actually waiting right now.
         if router:
-            mikrotik_profile = subscription.package.mikrotik_profile
-            if not mikrotik_profile or mikrotik_profile.router_id != router.id:
-                warning = (
-                    f"Your voucher is valid and your time is reserved, but the "
-                    f"\u201c{subscription.package.name}\u201d package has no MikroTik "
-                    f"profile configured for this router."
+            try:
+                get_mikrotik_service(router).bypass_mac(
+                    new_mac, comment=f'voucher{voucher.id} until {subscription.expiry_time}',
                 )
-            else:
-                try:
-                    get_mikrotik_service(router).bypass_mac(
-                        new_mac, comment=f'voucher{voucher.id} until {subscription.expiry_time}',
-                    )
-                    get_mikrotik_service(router).create_user(
-                        username=new_mac, password=new_mac,
-                        profile_name=mikrotik_profile.profile_name, mac_address=new_mac,
-                    )
-                except MikroTikConnectionError:
-                    warning = ("Your voucher is valid and your time is reserved, but we "
-                               "couldn't reach the router to get you online just now. "
-                               "Try again in a minute, or contact support.")
+                get_mikrotik_service(router).create_user(
+                    username=new_mac, password=new_mac,
+                    profile_name=mikrotik_profile.profile_name, mac_address=new_mac,
+                )
+            except MikroTikConnectionError:
+                warning = ("Your voucher is valid and your time is reserved, but we "
+                           "couldn't reach the router to get you online just now. "
+                           "Try again in a minute, or contact support.")
         else:
-            warning = ("Your voucher is valid and your time is reserved, but no router "
-                       "is configured yet, so we can't get you online automatically.")
+            warning = (
+                f"Your voucher is valid and your time is reserved, but the "
+                f"\u201c{subscription.package.name}\u201d package is not mapped to an active "
+                f"MikroTik router in this business."
+            )
 
         if voucher.mac_address != new_mac:
             voucher.mac_address = new_mac
@@ -369,8 +479,9 @@ def connect_voucher_device(request, voucher):
             old_session = InternetSession.objects.filter(
                 voucher=voucher, mac_address=old_mac, status=InternetSession.Status.ACTIVE,
             ).first()
-            if router:
-                service = get_mikrotik_service(router)
+            old_router = old_session.router if old_session and old_session.router_id else router
+            if old_router:
+                service = get_mikrotik_service(old_router)
                 try:
                     service.unbypass_mac(old_mac)
                     service.disconnect_user(old_mac)
@@ -389,7 +500,7 @@ def connect_voucher_device(request, voucher):
 
 class RouterOSBackend(MikroTikBackend):
     """
-    The real backend. Since Django (Vercel) and the router (on-site LAN)
+    The real backend. Since Django and the router (on-site LAN)
     can't talk directly, this never opens a socket to RouterOS itself  
     it writes a MikroTikJob row, which the on-site agent (agent/agent.py)
     picks up over HTTPS polling and executes on the LAN.
@@ -461,6 +572,24 @@ class RouterOSBackend(MikroTikBackend):
 
     def unbypass_mac(self, mac_address: str):
         self._enqueue('UNBYPASS_MAC', {'mac_address': mac_address})
+
+    def create_pppoe_secret(self, username: str, password: str, profile_name: str):
+        return self._enqueue(
+            'CREATE_PPPOE_SECRET',
+            {'username': username, 'password': password, 'profile_name': profile_name},
+        )
+
+    def disable_pppoe_user(self, username: str):
+        return self._enqueue('DISABLE_PPPOE_SECRET', {'username': username})
+
+    def activate_pppoe_user(self, username: str):
+        return self._enqueue('ACTIVATE_PPPOE_SECRET', {'username': username})
+
+    def delete_pppoe_user(self, username: str):
+        return self._enqueue('DELETE_PPPOE_SECRET', {'username': username})
+
+    def disconnect_pppoe_user(self, username: str):
+        return self._enqueue('DISCONNECT_PPPOE_USER', {'username': username})
 
     # These three are read-only "what does the router say right now"
     # queries. Since Django can't open a live socket to the router (see

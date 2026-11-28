@@ -15,7 +15,7 @@
       <a href="{% url 'core:dashboard' %}" class="{% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}">Dashboard</a>
       {% if request.user.staff_profile.role.name == 'SUPER_ADMIN' or request.user.staff_profile.role.name == 'SHAREHOLDER' %}
       <a href="{% url 'core:revenue_dashboard' %}" class="{% if request.resolver_match.url_name == 'revenue_dashboard' %}active{% endif %}">Revenue</a>
-      {% if request.user.shareholder_profile %}<a href="{% url 'core:my_transactions' %}" class="{% if request.resolver_match.url_name == 'my_transactions' %}active{% endif %}">My Transactions</a>{% endif %}
+      {% if tenant_shareholder %}<a href="{% url 'core:my_transactions' %}" class="{% if request.resolver_match.url_name == 'my_transactions' %}active{% endif %}">My Transactions</a>{% endif %}
       <a href="{% url 'core:feedback_list' %}" class="{% if request.resolver_match.url_name == 'feedback_list' %}active{% endif %}">
         Customer Feedback
         {% if feedback_new_count %}<span class="sidebar-badge">{{ feedback_new_count }}</span>{% endif %}
@@ -26,8 +26,14 @@
       {% endif %}
       <a href="{% url 'core:payments' %}" class="{% if request.resolver_match.url_name == 'payments' %}active{% endif %}">Payments</a>
       <a href="{% url 'core:customer_list' %}" class="{% if request.resolver_match.url_name == 'customer_list' %}active{% endif %}">Customers</a>
+      {% if request.tenant_membership.role.name == 'SUPER_ADMIN' or request.tenant_membership.role.name == 'ADMIN' %}
+      <a href="{% url 'core:tenant_payout_settings' %}" class="{% if request.resolver_match.url_name == 'tenant_payout_settings' %}active{% endif %}">Settlement Details</a>
+      {% endif %}
       <a href="{% url 'core:subscriptions' %}" class="{% if request.resolver_match.url_name == 'subscriptions' %}active{% endif %}">Subscriptions</a>
       <a href="{% url 'core:connections' %}" class="{% if request.resolver_match.url_name == 'connections' %}active{% endif %}">Connections</a>
+      {% if request.user.staff_profile.role.name == 'SUPER_ADMIN' or request.user.staff_profile.role.name == 'ADMIN' %}
+      <a href="{% url 'core:router_setup' %}" class="{% if request.resolver_match.url_name == 'router_setup' or request.resolver_match.url_name == 'rotate_router_agent_token' %}active{% endif %}">MikroTik Routers</a>
+      {% endif %}
       <a href="{% url 'core:packages' %}" class="{% if request.resolver_match.url_name == 'packages' %}active{% endif %}">Packages</a>
       <a href="{% url 'core:fup_monitor' %}" class="{% if request.resolver_match.url_name == 'fup_monitor' %}active{% endif %}">Usage &amp; FUP</a>
       <a href="{% url 'core:loyalty' %}" class="{% if request.resolver_match.url_name == 'loyalty' %}active{% endif %}">Loyalty</a>

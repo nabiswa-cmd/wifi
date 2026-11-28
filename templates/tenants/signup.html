@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Create your LOGIC ISP tenant portal{% endblock %}
+{% block content %}
+<div class="grid" style="max-width:560px;margin:40px auto">
+  <div class="card">
+    <h1>Create your tenant portal</h1>
+    <p>Register your ISP to get a private LOGIC ISP admin portal for your business.</p>
+    {% if error %}<p class="badge badge-danger" role="alert">{{ error }}</p>{% endif %}
+    <form method="post">
+      {% csrf_token %}
+      {{ form.as_p }}
+      <button class="btn" type="submit" name="action" value="email">Sign up with email</button>
+    </form>
+    <hr>
+    {% if google_oauth_enabled %}
+      <form method="post" action="{% url 'tenants:signup_google' %}">
+        {% csrf_token %}
+        {{ business_form.as_p }}
+        <button class="btn" type="submit">Continue with Google</button>
+      </form>
+    {% else %}
+      <p>Google signup will be available when the platform administrator configures Google OAuth.</p>
+    {% endif %}
+    <p>Already have a tenant account? <a href="{% url 'core:admin_login' %}">Sign in</a></p>
+  </div>
+</div>
+{% endblock %}

@@ -1,97 +1,84 @@
-# NABISWA WIFI  Billing & Hotspot Management Platform
+# LOGIC ISP
 
-Phase 1 (Foundation) of a from-scratch Wi-Fi billing system: Django + DRF +
-Supabase Postgres, built to eventually drive M-Pesa (Daraja) payments and a
-MikroTik HotSpot captive portal.
+LOGIC ISP is a Django-based, multi-tenant billing and operations platform for
+Wi-Fi and ISP providers. It supports customer billing, MikroTik Hotspot and
+PPPoE workflows, and tenant-specific administration.
 
-## What's in Phase 1
+## Current capabilities
 
-- Project skeleton (`config/`), 7 apps under `apps/`, DRF `api/` router
-- Full Phase-1 schema: `User`, `Role`, `Permission`, `StaffProfile`,
-  `Customer`, `Device`, `InternetPackage`, `PackageProfile`, `Payment`,
-  `Subscription`, `MikroTikRouter`, `MikroTikProfile`, `InternetSession`,
-  `Voucher`, `VoucherBatch`, `SystemSettings`, `AuditLog`, `Notification`
-- `MikroTikService` abstraction (`apps/mikrotik/services.py`)  currently
-  backed by `NullMikroTikBackend`, which is honest about "MikroTik not
-  connected" rather than faking data (Section 36)
-- Billing engine core: `Subscription.activate_from_payment()` implements the
-  Section 12 renewal rule (default: **EXTEND**  never lose purchased time)
-- Light/dark theme system using the exact palettes supplied, CSS variables,
-  mobile-first responsive tables
-- Staff login + placeholder dashboard, customer captive-portal landing page
-  pulling packages from the database (no hard-coded prices)
-- Seed fixture for the 8 starter packages: `apps/packages/fixtures/initial_packages.json`
+- Platform superusers create tenants and assign an active tenant Admin.
+  Tenants are resolved by custom domain or wildcard subdomain.
+- Tenant-scoped customer, package, subscription, payment, voucher, loyalty,
+  finance, and router operations, with role-based staff access and audit logs.
+- Customer M-Pesa STK collection uses the shared platform Daraja account.
+  Callbacks are routed through the tenant hostname that initiated payment.
+- Platform admins can save encrypted per-tenant Daraja credentials for later
+  use. Tenant Admins can save encrypted settlement details; transfers are
+  manual and automated B2C payouts are not enabled.
+- Router setup provides a reviewable RouterOS 6/7 configuration preview for
+  Hotspot, PPPoE, or both. It does not apply commands automatically.
+- A separate on-site agent per router polls authenticated jobs over HTTPS,
+  applies supported Hotspot/PPPoE account operations on the LAN, and reports
+  job results and router status. PPPoE credentials are released to customers
+  only after the agent confirms provisioning.
+- The billing engine, customer and staff portals, vouchers, loyalty, reports,
+  and light/dark themes are implemented in the Django application.
 
-## Phase 2 additions (Billing)
+## Readiness and external setup
 
-- DRF viewsets wired into `/api/`: `packages/`, `customers/` (staff CRUD +
-  `suspend`/`reactivate`/`disconnect_session` actions), `payments/` and
-  `subscriptions/` (read-only  both are only ever mutated by the billing
-  engine or the future Daraja callback, never by direct API writes)
-- `apps/core/permissions.py`  `HasRolePermission` enforces the Section 24
-  RBAC codenames (`manage_customers`, `manage_packages`, `view_payments`, …)
-  against a staff user's `Role`
-- `apps/core/audit.py`  one `log_action()` helper used by every mutating
-  staff action, so `AuditLog` rows are consistent (Section 25)
-- Real purchase flow: package card → phone number → `Payment(PENDING)` is
-  created and the customer is dropped on a waiting page that polls
-  `/billing/payment/<id>/status/`  `_trigger_stk_push()` in
-  `apps/billing/views.py` is the single, clearly-marked spot where Phase 3
-  wires in the actual Daraja call
-- Admin dashboard (Section 20), Payments page (Section 21, with filters +
-  CSV export), and Subscriptions page (Section 22) now run real queries
-  against `Payment`/`Subscription`/`Customer`/`InternetSession`
-- Customer dashboard (Section 27) shows real active subscription, session,
-  devices, and payment history
-
-## What's intentionally NOT in Phase 1
-
-Per the phased plan: Daraja STK Push/callback wiring, real MikroTik
-`RouterOSBackend`, vouchers UI flows, reports, and RBAC enforcement in views
-all come in Phases 2-5. The models, service interfaces, and URL surface for
-all of them already exist so nothing has to be re-architected later.
+The codebase is suitable for local tenant-onboarding tests. A production
+launch still requires a purchased domain, wildcard DNS and TLS, a configured
+VPS, shared Daraja credentials, and a physical MikroTik router with the
+on-site agent installed and tested. The setup preview must be reviewed and
+backed up before applying it to an existing router. No live Safaricom,
+domain, VPS, or RouterOS connectivity is verified by the local test suite.
 
 ## Running locally
 
 ```bash
-python -m venv venv && source venv/bin/activate
+python -m venv venv
+# Windows PowerShell:
+.\venv\Scripts\Activate.ps1
+# macOS/Linux:
+# source venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env   # fill in DATABASE_URL (Supabase), DJANGO_SECRET_KEY
+```
+
+Copy `.env.example` to `.env` if you do not already have a local `.env`.
+The example uses SQLite and `logicisp.test`; keep your actual `.env` private.
+For wildcard tenant testing, add the following line to your hosts file
+(Windows: run Notepad as Administrator and open
+`C:\Windows\System32\drivers\etc\hosts`; macOS/Linux: edit `/etc/hosts`):
+
+```text
+127.0.0.1 logicisp.test new-isp.logicisp.test
+```
+
+Add a hosts entry for each tenant slug you create. Then run:
+
+```bash
 python manage.py migrate
 python manage.py createsuperuser
 python manage.py loaddata apps/packages/fixtures/initial_packages.json
 python manage.py runserver
 ```
 
-Visit `/` for the customer portal, `/admin-portal/login/` for staff login,
-`/django-admin/` for Django's built-in admin.
+Visit `http://logicisp.test:8000/django-admin/`; add the owner under
+**Accounts > Users**, then add a tenant under **Tenants > Tenants** and assign
+that user an active Admin or Super Admin membership. Test the tenant at
+`http://new-isp.logicisp.test:8000/`. If using a custom `.env`, set
+`PLATFORM_BASE_DOMAIN=logicisp.test`, `PLATFORM_DEFAULT_TENANT_SLUG=logic-isp`,
+`DJANGO_DEBUG=True`, and `SECURE_SSL_REDIRECT=False`.
 
-## Deploying to Vercel  and the one thing Vercel can't do
+## VPS deployment
 
-Vercel runs `config/wsgi.py` as a serverless function (see `vercel.json`).
-That's fine for every request/response flow: STK push initiation, the M-Pesa
-callback, the customer portal, the admin dashboard.
+The production target is a VPS with PostgreSQL, Nginx, Gunicorn, and
+systemd-managed web and worker services. The platform domain uses
+`logic-isp` at the apex and tenant slugs as wildcard subdomains. Follow
+[DEPLOY.md](DEPLOY.md) for DNS, TLS, tenant admin onboarding, service units,
+and backups.
 
-**It cannot run anything long-lived or scheduled**, and this system needs two
-such things:
-
-1. **Subscription expiry**  something has to flip `ACTIVE` subscriptions to
-   `EXPIRED` (and call `MikroTikService.disable_user()`) the moment they lapse.
-2. **MikroTik state sync / persistent connection**  polling active sessions,
-   retrying activation if the router was offline when payment succeeded
-   (Section 32).
-
-**Recommended architecture:** a small always-on process  a $5-6/mo VPS,
-Fly.io machine, or Railway worker  running a scheduler (cron, or a simple
-`while True` loop with `time.sleep`) that either:
-- runs `python manage.py expire_subscriptions` and `sync_mikrotik` directly
-  against the same Supabase database, or
-- calls two protected endpoints (`/api/internal/expire/`,
-  `/api/internal/mikrotik-sync/`) on the Vercel app, authenticated with
-  `INTERNAL_TASK_TOKEN`.
-
-Either way this worker is the **only** process that needs a persistent
-MikroTik API connection  Vercel functions stay stateless and short-lived,
-exactly as required.
-
-This is flagged now, in Phase 1, rather than discovered later.
+The MikroTik agent remains a separate on-site process near the router; see
+[agent/README.md](agent/README.md). Tenant onboarding can be tested locally
+with a configured `PLATFORM_BASE_DOMAIN` and wildcard hosts before the
+production domain and VPS are ready.

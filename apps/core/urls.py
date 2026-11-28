@@ -1,4 +1,5 @@
 from django.urls import path
+from apps.mikrotik.views import download_router_agent, router_setup, rotate_router_agent_token
 from . import views
 
 app_name = 'core'
@@ -21,10 +22,14 @@ urlpatterns = [
     path('revenue/shares/request/', views.request_share_increase, name='request_share_increase'),
     path('revenue/shares/<int:request_id>/decide/', views.decide_share_increase, name='decide_share_increase'),
     path('account/', views.my_account, name='my_account'),
+    path('settlement-details/', views.tenant_payout_settings, name='tenant_payout_settings'),
     path('shareholders/activity/', views.shareholder_activity, name='shareholder_activity'),
     path('payments/', views.payment_management, name='payments'),
     path('customers/', views.customer_list, name='customer_list'),
     path('connections/', views.connections, name='connections'),
+    path('routers/', router_setup, name='router_setup'),
+    path('routers/agent/download/', download_router_agent, name='download_router_agent'),
+    path('routers/<int:router_id>/rotate-agent-token/', rotate_router_agent_token, name='rotate_router_agent_token'),
     path('connections/<int:subscription_id>/connect/', views.connection_connect, name='connection_connect'),
     path('connections/<int:subscription_id>/disconnect/', views.connection_disconnect, name='connection_disconnect'),
     path('subscriptions/', views.subscription_management, name='subscriptions'),

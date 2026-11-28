@@ -2,9 +2,8 @@
 Django settings for the NABISWA WIFI billing platform.
 
 Design notes:
-- No SQLite, ever. DATABASE_URL always points at Supabase Postgres.
-- No reliance on local filesystem for persistent data (media should move to
-  Supabase Storage / S3-compatible storage once needed; not required for Phase 1).
+- PostgreSQL is used in deployment through DATABASE_URL; SQLite is a local fallback.
+- Media is stored on the VPS filesystem and must be included in backups.
 - Everything sensitive comes from environment variables (python-decouple).
 """
 import os
@@ -16,14 +15,23 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 SECRET_KEY = config('DJANGO_SECRET_KEY', default='insecure-dev-key-change-me')
 DEBUG = config('DJANGO_DEBUG', default=False, cast=bool)
-# Railway assigns you a *.up.railway.app domain (and your own domain if you
-# attach one)   put the actual hostname(s) in the ALLOWED_HOSTS env var,
-# comma-separated, once you know them. '*' is a safe default to get you
-# deployed first, but tighten it once the real domain is live.
-ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='*', cast=Csv())
-# Django 4+ requires the *scheme* here too, e.g.
-# CSRF_TRUSTED_ORIGINS=https://your-app.up.railway.app
-CSRF_TRUSTED_ORIGINS = config('CSRF_TRUSTED_ORIGINS', default='', cast=Csv())
+PLATFORM_BASE_DOMAIN = config('PLATFORM_BASE_DOMAIN', default='').strip().lower().strip('.')
+PLATFORM_DEFAULT_TENANT_SLUG = config('PLATFORM_DEFAULT_TENANT_SLUG', default='logic-isp')
+
+default_hosts = ['localhost', '127.0.0.1', 'testserver']
+default_csrf_origins = []
+if PLATFORM_BASE_DOMAIN:
+    default_hosts.extend([PLATFORM_BASE_DOMAIN, f'.{PLATFORM_BASE_DOMAIN}'])
+    default_csrf_origins.extend([
+        f'https://{PLATFORM_BASE_DOMAIN}',
+        f'https://*.{PLATFORM_BASE_DOMAIN}',
+    ])
+ALLOWED_HOSTS = config('ALLOWED_HOSTS', default=','.join(default_hosts), cast=Csv())
+CSRF_TRUSTED_ORIGINS = config(
+    'CSRF_TRUSTED_ORIGINS',
+    default=','.join(default_csrf_origins),
+    cast=Csv(),
+)
 
 INSTALLED_APPS = [
     'django.contrib.admin',
@@ -38,6 +46,7 @@ INSTALLED_APPS = [
 
     # Project apps
     'apps.core',
+    'apps.tenants',
     'apps.accounts',
     'apps.customers',
     'apps.packages',
@@ -57,6 +66,7 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'apps.tenants.middleware.TenantResolutionMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'apps.core.middleware.IdleSessionTimeoutMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
@@ -84,6 +94,7 @@ TEMPLATES = [
                 'apps.core.context_processors.branding',
                 'apps.core.context_processors.feedback_badge',
                 'apps.core.context_processors.admin_action_badges',
+                'apps.core.context_processors.tenant_shareholder',
             ],
         },
     },
@@ -91,24 +102,24 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'config.wsgi.application'
 
-# --- Database: Supabase Postgres only, never SQLite ---
-# DATABASES = {
-#     'default': dj_database_url.config(
-#         default=config('DATABASE_URL'),
-#         conn_max_age=0,          # serverless: don't hold connections open between invocations
-#         ssl_require=True,
-#     )
-# }
-from pathlib import Path
-
-BASE_DIR = Path(__file__).resolve().parent.parent
-
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
+# PostgreSQL is selected by DATABASE_URL in deployment; SQLite remains a
+# convenient local-development fallback.
+DATABASE_URL = config('DATABASE_URL', default='')
+if DATABASE_URL:
+    DATABASES = {
+        'default': dj_database_url.parse(
+            DATABASE_URL,
+            conn_max_age=config('DATABASE_CONN_MAX_AGE', default=600, cast=int),
+            ssl_require=config('DATABASE_SSL_REQUIRE', default=False, cast=bool),
+        ),
     }
-}
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+        },
+    }
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
     {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator', 'OPTIONS': {'min_length': 8}},
@@ -168,16 +179,15 @@ MPESA_TILL_NUMBER = config('MPESA_TILL_NUMBER', default='')
 MPESA_PASSKEY = config('MPESA_PASSKEY', default='')
 MPESA_CALLBACK_URL = config('MPESA_CALLBACK_URL', default='')
 
-# NABISWA WIFI takes payments on a Till (Buy Goods), not a Paybill  this
-# decides the STK push "TransactionType" in Phase 3:
+# The shared platform Daraja account can be configured for a Till (Buy
+# Goods) or Paybill; this decides the STK push "TransactionType":
 #   TILL    -> CustomerBuyGoodsOnline  (PartyB = MPESA_TILL_NUMBER)
 #   PAYBILL -> CustomerPayBillOnline   (PartyB = MPESA_SHORTCODE)
 MPESA_ACCOUNT_TYPE = config('MPESA_ACCOUNT_TYPE', default='TILL')  # 'TILL' or 'PAYBILL'
 MPESA_TRANSACTION_TYPE = (
     'CustomerBuyGoodsOnline' if MPESA_ACCOUNT_TYPE == 'TILL' else 'CustomerPayBillOnline'
 )
-# The actual PartyB to send in the STK push payload  resolved once here
-# so Phase 3's request-building code just reads settings.MPESA_PARTY_B.
+# Resolve the actual PartyB once so the STK request builder can use it.
 MPESA_PARTY_B = MPESA_TILL_NUMBER if MPESA_ACCOUNT_TYPE == 'TILL' and MPESA_TILL_NUMBER else MPESA_SHORTCODE
 
 # --- Outgoing email (Gmail SMTP) ---
@@ -203,6 +213,10 @@ EMAIL_HOST_USER = config('EMAIL_HOST_USER', default='')
 EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD', default='')
 DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default=EMAIL_HOST_USER or 'no-reply@example.com')
 
+# --- Tenant owner signup and Google OAuth ---
+GOOGLE_OAUTH_CLIENT_ID = config('GOOGLE_OAUTH_CLIENT_ID', default='')
+GOOGLE_OAUTH_CLIENT_SECRET = config('GOOGLE_OAUTH_CLIENT_SECRET', default='')
+
 # Every new withdrawal request also emails this address so the Company
 # hears about it immediately, even away from the portal. Overridable via
 # env; defaults to the address given for this project.
@@ -215,14 +229,22 @@ INTERNAL_TASK_TOKEN = config('INTERNAL_TASK_TOKEN', default='')
 # request to /api/mikrotik/jobs/..., /complete/, and /heartbeat/). Must
 # match the same value in the agent's .env (MIKROTIK_AGENT_API_KEY). ---
 MIKROTIK_AGENT_API_KEY = config('MIKROTIK_AGENT_API_KEY', default='')
+MIKROTIK_CREDENTIALS_KEY = config('MIKROTIK_CREDENTIALS_KEY', default=SECRET_KEY)
+DARAJA_CREDENTIALS_KEY = config('DARAJA_CREDENTIALS_KEY', default=SECRET_KEY)
 
 LOGIN_URL = '/admin-portal/login/'
+SESSION_COOKIE_DOMAIN = config(
+    'SESSION_COOKIE_DOMAIN',
+    default=f'.{PLATFORM_BASE_DOMAIN}' if PLATFORM_BASE_DOMAIN else '',
+) or None
+CSRF_COOKIE_DOMAIN = config(
+    'CSRF_COOKIE_DOMAIN',
+    default=SESSION_COOKIE_DOMAIN or '',
+) or None
 SESSION_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SECURE = not DEBUG
-# Railway (like most PaaS) terminates HTTPS at its edge and forwards your
-# app plain HTTP internally. Without this, Django doesn't know the
-# original request was secure, which silently breaks CSRF validation on
-# POST requests (they 403) even though the browser genuinely used HTTPS.
+# Nginx terminates HTTPS and forwards this header to the local Gunicorn app.
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+SECURE_SSL_REDIRECT = config('SECURE_SSL_REDIRECT', default=not DEBUG, cast=bool)
 SECURE_BROWSER_XSS_FILTER = True
 X_FRAME_OPTIONS = 'DENY'

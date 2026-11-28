@@ -1,4 +1,5 @@
 from .models import SystemSettings
+from apps.tenants.roles import staff_role_name
 
 
 def branding(request):
@@ -18,8 +19,7 @@ def feedback_badge(request):
     user = getattr(request, 'user', None)
     if not user or not user.is_authenticated:
         return {}
-    profile = getattr(user, 'staff_profile', None)
-    if profile is None or not profile.is_active_staff or profile.role.name not in ('SUPER_ADMIN', 'SHAREHOLDER'):
+    if staff_role_name(user) not in ('SUPER_ADMIN', 'SHAREHOLDER'):
         return {}
     from .models import CustomerFeedback
     return {'feedback_new_count': CustomerFeedback.objects.filter(is_contacted=False).count()}
@@ -35,8 +35,7 @@ def admin_action_badges(request):
     user = getattr(request, 'user', None)
     if not user or not user.is_authenticated:
         return {}
-    profile = getattr(user, 'staff_profile', None)
-    if profile is None or not profile.is_active_staff or profile.role.name != 'SUPER_ADMIN':
+    if staff_role_name(user) != 'SUPER_ADMIN':
         return {}
     from apps.billing.models import WithdrawalRequest
     from apps.core.models import TimeAdjustmentRequest
@@ -52,3 +51,12 @@ def admin_action_badges(request):
             approval_status=VoucherBatch.ApprovalStatus.PENDING
         ).count(),
     }
+
+
+def tenant_shareholder(request):
+    user = getattr(request, 'user', None)
+    if not user or not user.is_authenticated:
+        return {}
+    from apps.billing.models import Shareholder
+
+    return {'tenant_shareholder': Shareholder.objects.filter(user=user).first()}

@@ -6,13 +6,16 @@ import string
 
 from django.db import models
 
+from apps.mikrotik.credentials import access_token_hash, new_access_token
+from apps.tenants.models import TenantOwnedModel
+
 
 def generate_code(length=10):
     alphabet = string.ascii_uppercase + string.digits
     return ''.join(secrets.choice(alphabet) for _ in range(length))
 
 
-class VoucherBatch(models.Model):
+class VoucherBatch(TenantOwnedModel):
     class ApprovalStatus(models.TextChoices):
         PENDING = 'PENDING', 'Pending approval'
         APPROVED = 'APPROVED', 'Approved'
@@ -45,7 +48,13 @@ class VoucherBatch(models.Model):
 
     def generate_vouchers(self):
         vouchers = [
-            Voucher(batch=self, package=self.package, code=generate_code(), expiry_date=self.expiry_date)
+            Voucher(
+                tenant=self.tenant,
+                batch=self,
+                package=self.package,
+                code=generate_code(),
+                expiry_date=self.expiry_date,
+            )
             for _ in range(self.quantity)
         ]
         return Voucher.objects.bulk_create(vouchers)
@@ -70,7 +79,7 @@ class VoucherBatch(models.Model):
         self.save(update_fields=['approval_status', 'approved_by', 'approved_at', 'rejection_reason'])
 
 
-class Voucher(models.Model):
+class Voucher(TenantOwnedModel):
     class Status(models.TextChoices):
         UNUSED = 'UNUSED', 'Unused'
         USED = 'USED', 'Used'
@@ -92,9 +101,15 @@ class Voucher(models.Model):
     # connect_voucher_device can apply the exact same one-code-one-device
     # ownership rule vouchers get, entirely independent of the M-Pesa path.
     mac_address = models.CharField(max_length=17, blank=True)
+    access_token_hash = models.CharField(max_length=64, blank=True)
 
     class Meta:
         db_table = 'vouchers_voucher'
 
     def __str__(self):
         return self.code
+
+    def issue_access_token(self):
+        token = new_access_token()
+        self.access_token_hash = access_token_hash(token)
+        return token

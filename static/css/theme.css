@@ -46,7 +46,7 @@
 }
 
 [data-theme="dark"] {
- --color-primary: #CBD5E1;
+ --color-primary: #94A3B8;
  --color-primary-soft: #64748B;
  --color-secondary: #93C5FD;
  --color-secondary-soft: #334155;
@@ -60,7 +60,7 @@
  --color-border: #374151;
 
   --status-success: #7DC243;     /* leaf green */
-  --status-warning: #F5C400;
+  --status-warning: #E6B800;
   --status-danger: #EB4B2D;      /* red-orange */
   --status-info: #4DA6D6;
 

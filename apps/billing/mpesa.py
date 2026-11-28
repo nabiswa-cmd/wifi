@@ -47,7 +47,14 @@ def _password_and_timestamp():
     return password, timestamp
 
 
-def stk_push(*, phone_number: str, amount, account_reference: str, transaction_desc: str) -> dict:
+def stk_push(
+    *,
+    phone_number: str,
+    amount,
+    account_reference: str,
+    transaction_desc: str,
+    callback_url: str | None = None,
+) -> dict:
     """
     Sends the actual STK push to the customer's phone. Returns Daraja's
     JSON response (contains CheckoutRequestID/MerchantRequestID). This
@@ -67,7 +74,7 @@ def stk_push(*, phone_number: str, amount, account_reference: str, transaction_d
         'PartyA': phone_number,                          # customer, 2547XXXXXXXX
         'PartyB': settings.MPESA_PARTY_B,                 # actual till number
         'PhoneNumber': phone_number,
-        'CallBackURL': settings.MPESA_CALLBACK_URL,
+        'CallBackURL': callback_url or settings.MPESA_CALLBACK_URL,
         'AccountReference': account_reference[:12],       # Daraja caps this field
         'TransactionDesc': transaction_desc[:20],
     }

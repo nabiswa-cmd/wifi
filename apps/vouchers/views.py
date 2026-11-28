@@ -17,6 +17,8 @@ from apps.billing.models import Subscription
 from apps.billing.utils import normalize_phone_number
 from apps.customers.models import Customer
 from apps.mikrotik.services import connect_voucher_device
+from apps.mikrotik.credentials import pppoe_credentials, token_matches
+from apps.mikrotik.models import InternetSession, MikroTikJob
 from .models import Voucher
 
 
@@ -34,7 +36,11 @@ def redeem_voucher(request):
     if not phone_number:
         return JsonResponse({'success': False, 'error': 'Enter a valid Safaricom number, e.g. 0712345678.'})
 
-    voucher = Voucher.objects.filter(code__iexact=raw_code).select_related('package', 'customer').first()
+    vouchers = Voucher.objects.filter(code__iexact=raw_code)
+    tenant_id = getattr(getattr(request, 'tenant', None), 'pk', None)
+    if tenant_id:
+        vouchers = vouchers.filter(package__tenant_id=tenant_id)
+    voucher = vouchers.select_related('package', 'customer').first()
     if not voucher:
         return JsonResponse({'success': False, 'error': "We couldn't find a voucher with that code."})
 
@@ -66,24 +72,76 @@ def redeem_voucher(request):
         return JsonResponse({'success': False, 'error': "This voucher isn't usable anymore."})
 
     warning = connect_voucher_device(request, voucher)
-    return JsonResponse({'success': True, 'voucher_id': voucher.id, 'warning': warning})
+    response = {'success': True, 'voucher_id': voucher.id, 'warning': warning}
+    profile = getattr(voucher.package, 'mikrotik_profile', None)
+    if profile and profile.service_type == profile.ServiceType.PPPOE:
+        access_token = voucher.issue_access_token()
+        voucher.save(update_fields=['access_token_hash'])
+        response.update({'access_type': 'PPPOE', 'access_token': access_token})
+    return JsonResponse(response)
 
 
 def voucher_status(request, voucher_id):
     """Polled by the landing page after redeem   only trusts a DONE
     BYPASS_MAC job for THIS exact mac, created after this session's
     login_time, same discipline as billing.views.payment_status."""
-    from apps.mikrotik.models import InternetSession, MikroTikJob, MikroTikRouter
+    vouchers = Voucher.objects.filter(pk=voucher_id)
+    tenant_id = getattr(getattr(request, 'tenant', None), 'pk', None)
+    if tenant_id:
+        vouchers = vouchers.filter(package__tenant_id=tenant_id)
+    voucher = get_object_or_404(vouchers.select_related('package'), pk=voucher_id)
+    profile = getattr(voucher.package, 'mikrotik_profile', None)
+    if profile and profile.service_type == profile.ServiceType.PPPOE:
+        supplied_token = request.headers.get('Authorization', '')
+        if supplied_token.startswith('Bearer '):
+            supplied_token = supplied_token[7:].strip()
+        if not token_matches(supplied_token, voucher.access_token_hash):
+            return JsonResponse({'detail': 'A valid voucher access token is required.'}, status=403)
 
-    voucher = get_object_or_404(Voucher, pk=voucher_id)
+        subscription = Subscription.objects.filter(voucher=voucher).order_by('-created_at').first()
+        if not subscription or not subscription.is_currently_entitled():
+            return JsonResponse({
+                'access_type': 'PPPOE', 'credentials_ready': False,
+                'connected': False, 'warning': "This voucher's time has already run out.",
+            })
+        warning = connect_voucher_device(request, voucher)
+        if warning:
+            return JsonResponse({
+                'access_type': 'PPPOE', 'credentials_ready': False,
+                'connected': False, 'warning': warning,
+            })
+
+        username, password = pppoe_credentials(subscription)
+        router = profile.router
+        latest_job = MikroTikJob.objects.filter(
+            router=router,
+            job_type=MikroTikJob.JobType.CREATE_PPPOE_SECRET,
+            payload__username=username,
+        ).order_by('-created_at').first()
+        credentials_ready = bool(latest_job and latest_job.status == MikroTikJob.Status.DONE)
+        connected = credentials_ready and any(
+            session.get('username') == username and session.get('service_type') == 'PPPOE'
+            for session in (router.cached_active_sessions or [])
+        )
+        response = {
+            'access_type': 'PPPOE',
+            'credentials_ready': credentials_ready,
+            'connected': connected,
+        }
+        if credentials_ready:
+            response.update({'pppoe_username': username, 'pppoe_password': password})
+        if latest_job and latest_job.status == MikroTikJob.Status.FAILED:
+            response['warning'] = latest_job.result_detail or 'The router could not create the PPPoE account.'
+        return JsonResponse(response)
+
     mac_address = (request.GET.get('mac') or '').upper().replace('-', ':')
-    router = MikroTikRouter.objects.filter(is_active=True).first()
+    session = InternetSession.objects.filter(
+        voucher=voucher, mac_address=mac_address,
+    ).order_by('-login_time').first()
+    router = session.router if session else None
 
     connected = False
     if router and mac_address:
-        session = InternetSession.objects.filter(
-            voucher=voucher, mac_address=mac_address,
-        ).order_by('-login_time').first()
         if session and session.login_time:
             connected = MikroTikJob.objects.filter(
                 router=router, job_type=MikroTikJob.JobType.BYPASS_MAC,

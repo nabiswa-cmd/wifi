@@ -112,6 +112,20 @@
     <!-- Step 3: Signal Gauge loader (mounted by the inline NabiswaConnect script at the bottom of this page) -->
     <div id="modal-step-progress" class="bm-progress" hidden>
       <div id="connect-loader"></div>
+      <div id="pppoe-checkout-credentials" class="card" hidden>
+        <h3>PPPoE account ready</h3>
+        <p>Enter these credentials in your router's PPPoE/WAN settings. Keep the password private.</p>
+        <label for="checkout-pppoe-username">Username</label>
+        <input id="checkout-pppoe-username" readonly>
+        <label for="checkout-pppoe-password">Password</label>
+        <input id="checkout-pppoe-password" readonly>
+        <p id="checkout-pppoe-status"></p>
+      </div>
+      <div id="pppoe-checkout-warning" class="card" hidden>
+        <h3>Payment received</h3>
+        <p id="checkout-pppoe-warning-text"></p>
+        <p>Use your M-Pesa code in the reconnect section below if the account is still not ready.</p>
+      </div>
     </div>
 
   </div>
@@ -140,6 +154,15 @@
     </form>
     <!-- The same Wi-Fi loader as the purchase flow, shown right here (no modal). -->
     <div id="reconnect-loader" class="inline-loader" hidden></div>
+    <div id="reconnect-pppoe-credentials" class="card" hidden>
+      <h3>PPPoE account ready</h3>
+      <p>Enter these credentials in your router's PPPoE/WAN settings. Keep the password private.</p>
+      <label for="reconnect-pppoe-username">Username</label>
+      <input id="reconnect-pppoe-username" readonly>
+      <label for="reconnect-pppoe-password">Password</label>
+      <input id="reconnect-pppoe-password" readonly>
+      <p id="reconnect-pppoe-status"></p>
+    </div>
   </div>
 
 
@@ -159,6 +182,15 @@
     <div id="voucher-status" hidden style="margin-top:12px;display:flex;align-items:center;justify-content:center;gap:10px;text-align:center;">
       <span id="voucher-icon" hidden style="font-size:1.3rem;"></span>
       <span id="voucher-status-text" style="font-size:.9rem;"></span>
+    </div>
+    <div id="voucher-pppoe-credentials" class="card" hidden>
+      <h3>PPPoE account ready</h3>
+      <p>Enter these credentials in your router's PPPoE/WAN settings. Keep the password private.</p>
+      <label for="voucher-pppoe-username">Username</label>
+      <input id="voucher-pppoe-username" readonly>
+      <label for="voucher-pppoe-password">Password</label>
+      <input id="voucher-pppoe-password" readonly>
+      <p id="voucher-pppoe-status"></p>
     </div>
   </div>
 
@@ -1084,6 +1116,9 @@
     packagePriceEl.hidden = !packagePrice;
     payLabelEl.textContent = packagePrice ? 'Pay ' + packagePrice : 'Pay';
     stopLoader();
+    document.getElementById('connect-loader').hidden = false;
+    document.getElementById('pppoe-checkout-credentials').hidden = true;
+    document.getElementById('pppoe-checkout-warning').hidden = true;
     setProvider('mpesa');
     showStep('method');
     overlay.hidden = false;
@@ -1158,22 +1193,61 @@
       }
       // Request sent: the PIN prompt is now on the customer's phone.
       loader.awaitPin();
-      pollPaymentStatus(data.payment_id, Date.now(), session);
+      pollPaymentStatus(data.payment_id, Date.now(), session, data.access_token || '');
     } catch (err) {
       if (session !== activeSession) return;
       loader.fail('Check your internet connection and try again.', 'Connection problem');
     }
   });
 
-  async function pollPaymentStatus(paymentId, startedAt, session) {
+  function showPppoeCredentials(prefix, data) {
+    document.getElementById(prefix + '-username').value = data.pppoe_username;
+    document.getElementById(prefix + '-password').value = data.pppoe_password;
+    document.getElementById(prefix + '-status').textContent =
+      data.connected ? 'Your PPPoE session is active.' : 'Credentials are ready. Connect your router using these details.';
+    document.getElementById(prefix + '-credentials').hidden = false;
+  }
+
+  function showCheckoutPppoeCredentials(data) {
+    stopLoader();
+    document.getElementById('connect-loader').hidden = true;
+    document.getElementById('pppoe-checkout-warning').hidden = true;
+    document.getElementById('checkout-pppoe-username').value = data.pppoe_username;
+    document.getElementById('checkout-pppoe-password').value = data.pppoe_password;
+    document.getElementById('checkout-pppoe-status').textContent =
+      data.connected ? 'Your PPPoE session is active.' : 'Credentials are ready. Connect your router using these details.';
+    document.getElementById('pppoe-checkout-credentials').hidden = false;
+    modalHead.hidden = false;
+  }
+
+  function showCheckoutPppoeWarning(message) {
+    stopLoader();
+    document.getElementById('connect-loader').hidden = true;
+    document.getElementById('pppoe-checkout-credentials').hidden = true;
+    document.getElementById('checkout-pppoe-warning-text').textContent = message;
+    document.getElementById('pppoe-checkout-warning').hidden = false;
+    modalHead.hidden = false;
+  }
+
+  async function pollPaymentStatus(paymentId, startedAt, session, accessToken) {
     if (session !== activeSession) return;
+    const headers = accessToken ? {'Authorization': `Bearer ${accessToken}`} : {};
 
     if (Date.now() - startedAt > MAX_WAIT_MS) {
       // Pre-fill the receipt so the reconnect box is ready when they close this window.
-      fetch(`/billing/payment/${paymentId}/status/?mac=${encodeURIComponent(HOTSPOT_MAC)}`)
+      fetch(`/billing/payment/${paymentId}/status/?mac=${encodeURIComponent(HOTSPOT_MAC)}`, {headers})
         .then((r) => r.json())
-        .then((d) => { prefillReconnect(d.receipt); if (loader) loader.showReceipt(d.receipt); })
+        .then((d) => {
+          prefillReconnect(d.receipt);
+          if (d.access_type === 'PPPOE') {
+            if (d.credentials_ready) showCheckoutPppoeCredentials(d);
+            else showCheckoutPppoeWarning(d.warning || 'The payment is confirmed, but the router has not confirmed the PPPoE account yet.');
+            return;
+          }
+          if (loader) loader.showReceipt(d.receipt);
+        })
         .catch(() => {});
+      if (accessToken) return;
       if (loader) {
         loader.fail(
           "If you completed the payment prompt, your payment likely went through. Close this window and paste your M-Pesa code or the whole confirmation message in the reconnect box. You won't be charged again.",
@@ -1185,12 +1259,24 @@
 
     try {
       const res = await fetch(
-        `/billing/payment/${paymentId}/status/?mac=${encodeURIComponent(HOTSPOT_MAC)}`
+        `/billing/payment/${paymentId}/status/?mac=${encodeURIComponent(HOTSPOT_MAC)}`,
+        {headers}
       );
       const data = await res.json();
       if (session !== activeSession) return;
 
       if (data.status === 'SUCCESS') {
+        if (data.access_type === 'PPPOE') {
+          if (data.credentials_ready) {
+            showCheckoutPppoeCredentials(data);
+          } else if (data.warning) {
+            showCheckoutPppoeWarning(data.warning);
+          } else {
+            loader.paid();
+            pollTimer = setTimeout(() => pollPaymentStatus(paymentId, startedAt, session, accessToken), POLL_INTERVAL_MS);
+          }
+          return;
+        }
         if (data.connected) {
           loader.success();   // redirects via onSuccess after the short celebration
         } else {
@@ -1200,16 +1286,16 @@
           loader.paid();
           loader.showReceipt(data.receipt);   // the M-Pesa code, with a Copy button, while they wait
           if (Date.now() - startedAt > HINT_AFTER_MS) prefillReconnect(data.receipt);
-          pollTimer = setTimeout(() => pollPaymentStatus(paymentId, startedAt, session), POLL_INTERVAL_MS);
+          pollTimer = setTimeout(() => pollPaymentStatus(paymentId, startedAt, session, accessToken), POLL_INTERVAL_MS);
         }
       } else if (['FAILED', 'CANCELLED', 'TIMEOUT'].includes(data.status)) {
         loader.fail('The transaction was ' + data.status.toLowerCase() + '. Try again.', 'Payment not completed');
       } else {
-        pollTimer = setTimeout(() => pollPaymentStatus(paymentId, startedAt, session), POLL_INTERVAL_MS);
+        pollTimer = setTimeout(() => pollPaymentStatus(paymentId, startedAt, session, accessToken), POLL_INTERVAL_MS);
       }
     } catch (err) {
       if (session !== activeSession) return;
-      pollTimer = setTimeout(() => pollPaymentStatus(paymentId, startedAt, session), POLL_INTERVAL_MS);
+      pollTimer = setTimeout(() => pollPaymentStatus(paymentId, startedAt, session, accessToken), POLL_INTERVAL_MS);
     }
   }
 
@@ -1283,30 +1369,43 @@
     onReset: () => reconnectInput && reconnectInput.focus({ preventScroll: true }),
   });
 
-  function pollReconnectStatus(paymentId, startedAt, id) {
+  function pollReconnectStatus(paymentId, startedAt, id, accessToken) {
     if (!reconnectFlow.active(id)) return;
     if (Date.now() - startedAt > MAX_WAIT_MS) {
       reconnectFlow.fail("Your code is already filled in. Tap Try again. You won't be charged again.", 'Taking longer than expected');
       return;
     }
-    fetch(`/billing/payment/${paymentId}/status/?mac=${encodeURIComponent(HOTSPOT_MAC)}`)
+    const headers = accessToken ? {'Authorization': `Bearer ${accessToken}`} : {};
+    fetch(`/billing/payment/${paymentId}/status/?mac=${encodeURIComponent(HOTSPOT_MAC)}`, {headers})
       .then(res => res.json())
       .then(data => {
         if (!reconnectFlow.active(id)) return;
+        if (data.access_type === 'PPPOE') {
+          if (data.credentials_ready) {
+            showPppoeCredentials('reconnect-pppoe', data);
+            reconnectFlow.note('Your PPPoE credentials are ready below.');
+          } else if (data.warning) {
+            reconnectFlow.fail(data.warning, 'Router setup needed');
+          } else {
+            reconnectFlow.later(() => pollReconnectStatus(paymentId, startedAt, id, accessToken), POLL_INTERVAL_MS);
+          }
+          return;
+        }
         if (data.connected) {
           reconnectFlow.done();
         } else {
-          reconnectFlow.later(() => pollReconnectStatus(paymentId, startedAt, id), POLL_INTERVAL_MS);
+          reconnectFlow.later(() => pollReconnectStatus(paymentId, startedAt, id, accessToken), POLL_INTERVAL_MS);
         }
       })
       .catch(() => {
-        if (reconnectFlow.active(id)) reconnectFlow.later(() => pollReconnectStatus(paymentId, startedAt, id), POLL_INTERVAL_MS);
+        if (reconnectFlow.active(id)) reconnectFlow.later(() => pollReconnectStatus(paymentId, startedAt, id, accessToken), POLL_INTERVAL_MS);
       });
   }
 
   if (reconnectForm) {
     reconnectForm.addEventListener('submit', async (e) => {
       e.preventDefault();
+      document.getElementById('reconnect-pppoe-credentials').hidden = true;
       const id = reconnectFlow.begin();
       try {
         const res = await fetch('{% url "billing:reconnect" %}', {
@@ -1325,7 +1424,7 @@
           return;
         }
         reconnectFlow.found();
-        pollReconnectStatus(data.payment_id, Date.now(), id);
+        pollReconnectStatus(data.payment_id, Date.now(), id, data.access_token || '');
       } catch (err) {
         if (reconnectFlow.active(id)) reconnectFlow.fail('Check your internet connection and try again in a few seconds.', 'Connection problem');
       }
@@ -1365,24 +1464,36 @@
     voucherStatusText.textContent = text || '';
   }
 
-  function pollVoucherStatus(voucherId, startedAt, id) {
+  function pollVoucherStatus(voucherId, startedAt, id, accessToken) {
     if (!voucherFlow.active(id)) return;
     if (Date.now() - startedAt > MAX_WAIT_MS) {
       voucherFlow.fail('Tap Try again to connect with your voucher.', 'Taking longer than expected');
       return;
     }
-    fetch(`/vouchers/${voucherId}/status/?mac=${encodeURIComponent(HOTSPOT_MAC)}`)
+    const headers = accessToken ? {'Authorization': `Bearer ${accessToken}`} : {};
+    fetch(`/vouchers/${voucherId}/status/?mac=${encodeURIComponent(HOTSPOT_MAC)}`, {headers})
       .then((res) => res.json())
       .then((data) => {
         if (!voucherFlow.active(id)) return;
+        if (data.access_type === 'PPPOE') {
+          if (data.credentials_ready) {
+            showPppoeCredentials('voucher-pppoe', data);
+            voucherFlow.note('Your PPPoE credentials are ready below.');
+          } else if (data.warning) {
+            voucherFlow.fail(data.warning, 'Router setup needed');
+          } else {
+            voucherFlow.later(() => pollVoucherStatus(voucherId, startedAt, id, accessToken), POLL_INTERVAL_MS);
+          }
+          return;
+        }
         if (data.connected) {
           voucherFlow.done();
         } else {
-          voucherFlow.later(() => pollVoucherStatus(voucherId, startedAt, id), POLL_INTERVAL_MS);
+          voucherFlow.later(() => pollVoucherStatus(voucherId, startedAt, id, accessToken), POLL_INTERVAL_MS);
         }
       })
       .catch(() => {
-        if (voucherFlow.active(id)) voucherFlow.later(() => pollVoucherStatus(voucherId, startedAt, id), POLL_INTERVAL_MS);
+        if (voucherFlow.active(id)) voucherFlow.later(() => pollVoucherStatus(voucherId, startedAt, id, accessToken), POLL_INTERVAL_MS);
       });
   }
 
@@ -1390,6 +1501,7 @@
     voucherForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       setVoucherStatus('info', '');
+      document.getElementById('voucher-pppoe-credentials').hidden = true;
       const id = voucherFlow.begin();
       try {
         const res = await fetch('{% url "vouchers:redeem" %}', {
@@ -1411,7 +1523,7 @@
         }
         voucherFlow.found();
         if (data.warning) setVoucherStatus('info', data.warning);
-        pollVoucherStatus(data.voucher_id, Date.now(), id);
+        pollVoucherStatus(data.voucher_id, Date.now(), id, data.access_token || '');
       } catch (err) {
         if (voucherFlow.active(id)) voucherFlow.fail('Something went wrong. Please try again.', 'Connection problem');
       }

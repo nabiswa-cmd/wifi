@@ -37,13 +37,17 @@ KIND_LABELS = {
 
 def _origin():
     from apps.billing.models import EarningsPeriod
-    EarningsPeriod.current()  # make sure at least one period exists
-    return EarningsPeriod.objects.order_by('start_at').first()
+    current = EarningsPeriod.current()  # make sure at least one period exists
+    return EarningsPeriod.objects.filter(tenant_id=current.tenant_id).order_by('start_at').first()
 
 
 def _revenue(origin, until=None):
     from apps.billing.models import Payment
-    qs = Payment.objects.filter(status=Payment.Status.SUCCESS, created_at__gte=origin.start_at)
+    qs = Payment.objects.filter(
+        tenant_id=origin.tenant_id,
+        status=Payment.Status.SUCCESS,
+        created_at__gte=origin.start_at,
+    )
     if until is not None:
         qs = qs.filter(created_at__lte=until)
     return qs.aggregate(t=Sum('amount'))['t'] or ZERO
@@ -54,21 +58,24 @@ def _events(origin):
     from apps.billing.models import EarningsPeriod, ShareholderPayout, WalletAdjustment, WithdrawalRequest
 
     events = []
-    for p in EarningsPeriod.objects.filter(end_at__isnull=False):
+    for p in EarningsPeriod.objects.filter(tenant_id=origin.tenant_id, end_at__isnull=False):
         if p.subscription_cost:
             events.append({'when': p.end_at, 'kind': 'SUBSCRIPTION', 'amount': -p.subscription_cost,
                            'detail': p.label, 'shareholder': None})
     for w in WithdrawalRequest.objects.filter(
-        status=WithdrawalRequest.Status.PAID, period_start__gte=origin.start_date,
+        tenant_id=origin.tenant_id,
+        status=WithdrawalRequest.Status.PAID,
+        period_start__gte=origin.start_date,
     ).select_related('shareholder'):
         events.append({'when': w.decided_at or w.updated_at, 'kind': 'WITHDRAWAL', 'amount': -w.amount,
                        'detail': f'{w.period_start:%d %b %Y} cycle', 'shareholder': w.shareholder})
     for po in ShareholderPayout.objects.filter(
+        tenant_id=origin.tenant_id,
         status=ShareholderPayout.Status.PAID, amount_paid__gt=0,
     ).select_related('shareholder', 'period'):
         events.append({'when': po.paid_at, 'kind': 'PAYOUT', 'amount': -po.amount_paid,
                        'detail': po.period.label, 'shareholder': po.shareholder})
-    for a in WalletAdjustment.objects.all():
+    for a in WalletAdjustment.objects.filter(tenant_id=origin.tenant_id):
         events.append({'when': a.created_at, 'kind': 'ADJUSTMENT', 'amount': a.amount,
                        'detail': a.note, 'shareholder': None})
     events.sort(key=lambda e: e['when'])
@@ -147,13 +154,17 @@ def shareholder_balance(sh, origin=None, current_profit=None):
     if current_profit is None:
         current_profit = Shareholder.distributable_profit(EarningsPeriod.current().compute_revenue())
 
-    closed_earned = sh.payouts.aggregate(t=Sum('earnings'))['t'] or ZERO
+    closed_earned = sh.payouts.filter(tenant_id=sh.tenant_id).aggregate(t=Sum('earnings'))['t'] or ZERO
     earned = closed_earned + sh.earnings_for(current_profit)
     wd_paid = sh.withdrawal_requests.filter(
+        tenant_id=sh.tenant_id,
         status=WithdrawalRequest.Status.PAID, period_start__gte=origin.start_date,
     ).aggregate(t=Sum('amount'))['t'] or ZERO
-    payouts_paid = sh.payouts.filter(status=ShareholderPayout.Status.PAID).aggregate(t=Sum('amount_paid'))['t'] or ZERO
+    payouts_paid = sh.payouts.filter(
+        tenant_id=sh.tenant_id, status=ShareholderPayout.Status.PAID,
+    ).aggregate(t=Sum('amount_paid'))['t'] or ZERO
     pending = sh.withdrawal_requests.filter(
+        tenant_id=sh.tenant_id,
         status=WithdrawalRequest.Status.PENDING, period_start__gte=origin.start_date,
     ).aggregate(t=Sum('amount'))['t'] or ZERO
 
@@ -173,7 +184,7 @@ def shareholder_rows():
     origin = _origin()
     current_profit = Shareholder.distributable_profit(EarningsPeriod.current().compute_revenue())
     rows = []
-    for sh in Shareholder.objects.filter(is_active=True).select_related('user'):
+    for sh in Shareholder.objects.filter(tenant_id=origin.tenant_id, is_active=True).select_related('user'):
         row = shareholder_balance(sh, origin, current_profit)
         row['shareholder'] = sh
         rows.append(row)
@@ -193,13 +204,17 @@ def closed_outstanding(sh, upto_start):
 
     origin = _origin()
     closed = sh.payouts.filter(
+        tenant_id=sh.tenant_id,
         period__end_at__isnull=False, period__start_at__lte=upto_start,
     ).aggregate(t=Sum('earnings'))['t'] or ZERO
     wd = sh.withdrawal_requests.filter(
+        tenant_id=sh.tenant_id,
         status__in=[WithdrawalRequest.Status.PAID, WithdrawalRequest.Status.PENDING],
         period_start__gte=origin.start_date,
     ).aggregate(t=Sum('amount'))['t'] or ZERO
-    paid = sh.payouts.filter(status=ShareholderPayout.Status.PAID).aggregate(t=Sum('amount_paid'))['t'] or ZERO
+    paid = sh.payouts.filter(
+        tenant_id=sh.tenant_id, status=ShareholderPayout.Status.PAID,
+    ).aggregate(t=Sum('amount_paid'))['t'] or ZERO
     owed = closed - wd - paid
     return owed if owed > 0 else ZERO
 
@@ -214,6 +229,7 @@ def plan_payouts(period, lock=False):
     from apps.billing.models import ShareholderPayout
 
     qs = ShareholderPayout.objects.filter(
+        tenant_id=period.tenant_id,
         status=ShareholderPayout.Status.PENDING,
         period__end_at__isnull=False, period__start_at__lte=period.start_at,
     ).select_related('shareholder', 'shareholder__user', 'period').order_by('period__start_at')
@@ -250,13 +266,13 @@ def shareholder_transactions(sh):
     live_profit = Shareholder.distributable_profit(current.compute_revenue())
 
     events = []
-    for po in sh.payouts.select_related('period'):
+    for po in sh.payouts.filter(tenant_id=sh.tenant_id).select_related('period'):
         events.append({'when': po.period.end_at, 'kind': 'EARNING', 'amount': po.earnings, 'status': 'Credited',
                        'detail': f'{po.period.label} profit share ({po.percentage}%)', 'moves': True})
         if po.status == ShareholderPayout.Status.PAID and po.amount_paid:
             events.append({'when': po.paid_at, 'kind': 'PAYOUT', 'amount': -po.amount_paid, 'status': 'Paid',
                            'detail': f'{po.period.label} profit paid out', 'moves': True})
-    for w in sh.withdrawal_requests.filter(period_start__gte=origin.start_date):
+    for w in sh.withdrawal_requests.filter(tenant_id=sh.tenant_id, period_start__gte=origin.start_date):
         paid = w.status == WithdrawalRequest.Status.PAID
         events.append({
             'when': (w.decided_at or w.updated_at) if paid else w.created_at,
@@ -292,8 +308,11 @@ def period_records():
     from apps.core.models import SystemSettings
     out[0]['subscription_cost'] = SystemSettings.load().subscription_cost
 
-    for p in EarningsPeriod.objects.filter(end_at__isnull=False).order_by('-start_at'):
+    for p in EarningsPeriod.objects.filter(
+        tenant_id=current.tenant_id, end_at__isnull=False,
+    ).order_by('-start_at'):
         wd = WithdrawalRequest.objects.filter(
+            tenant_id=current.tenant_id,
             status=WithdrawalRequest.Status.PAID, period_start=p.start_date,
         ).aggregate(t=Sum('amount'))['t'] or ZERO
         pay = p.payouts.filter(status=ShareholderPayout.Status.PAID).aggregate(t=Sum('amount_paid'))['t'] or ZERO

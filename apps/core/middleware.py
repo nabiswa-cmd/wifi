@@ -5,6 +5,8 @@ from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.tenants.roles import staff_role_name
+
 
 class IdleSessionTimeoutMiddleware:
     """
@@ -31,8 +33,7 @@ class IdleSessionTimeoutMiddleware:
             last_activity = request.session.get('_last_activity')
 
             if last_activity is not None and (now_ts - last_activity) > self.timeout_seconds:
-                profile = getattr(user, 'staff_profile', None)
-                role_name = profile.role.name if (profile and profile.is_active_staff) else None
+                role_name = staff_role_name(user)
                 logout(request)
                 messages.info(request, 'You were logged out after 1 hour of inactivity. Please sign in again.')
 

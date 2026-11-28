@@ -7,10 +7,15 @@
     {% if error %}<p class="badge badge-danger">{{ error }}</p>{% endif %}
     <form method="post">
       {% csrf_token %}
-      <input type="text" name="username" placeholder="Username" required>
+      <input type="text" name="username" placeholder="Email or username" autocomplete="username" required>
       <input type="password" name="password" placeholder="Password" required>
       <button class="btn" type="submit">Sign in</button>
     </form>
+    {% if google_oauth_enabled %}
+      <p><a class="btn" href="{% url 'tenants:google_login' %}">Continue with Google</a></p>
+    {% endif %}
+    <p>Each tenant has its own portal URL. Sign in from the tenant subdomain provided in your welcome email.</p>
+    <p>Need a portal for your ISP? <a href="{% url 'tenants:signup' %}">Create a tenant account</a></p>
   </div>
 </div>
 {% endblock %}

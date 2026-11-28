@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """
-The "one always-on process" the README flags as the thing Vercel/Railway's
-request-driven web dyno can't do on its own. Run this as a SEPARATE
-Railway service (see Procfile's `worker:` line) alongside the `web:`
-service   same codebase, same DATABASE_URL, different process type.
+Run this as a separate persistent process alongside the Gunicorn web
+service on the VPS. It uses the same codebase and DATABASE_URL.
 
-Loops forever, calling the two management commands on an interval:
+Loops forever, calling the management commands on an interval:
   - expire_subscriptions  (every EXPIRY_INTERVAL_SECONDS)
   - sync_mikrotik         (every SYNC_INTERVAL_SECONDS)
+  - purge_tenant_signup_verifications (every SIGNUP_CLEANUP_INTERVAL_SECONDS)
 """
 import os
 import time
@@ -21,11 +20,13 @@ from django.core.management import call_command  # noqa: E402
 
 EXPIRY_INTERVAL_SECONDS = int(os.environ.get('EXPIRY_INTERVAL_SECONDS', '60'))
 SYNC_INTERVAL_SECONDS = int(os.environ.get('SYNC_INTERVAL_SECONDS', '30'))
+SIGNUP_CLEANUP_INTERVAL_SECONDS = int(os.environ.get('SIGNUP_CLEANUP_INTERVAL_SECONDS', '3600'))
 
 
 def main():
     last_expiry = 0.0
     last_sync = 0.0
+    last_signup_cleanup = 0.0
     print('Worker started.', flush=True)
     while True:
         now = time.monotonic()
@@ -42,6 +43,13 @@ def main():
             except Exception as exc:  # noqa: BLE001
                 print(f'sync_mikrotik failed: {exc}', flush=True)
             last_sync = now
+
+        if now - last_signup_cleanup >= SIGNUP_CLEANUP_INTERVAL_SECONDS:
+            try:
+                call_command('purge_tenant_signup_verifications')
+            except Exception as exc:  # noqa: BLE001
+                print(f'purge_tenant_signup_verifications failed: {exc}', flush=True)
+            last_signup_cleanup = now
 
         time.sleep(5)
 

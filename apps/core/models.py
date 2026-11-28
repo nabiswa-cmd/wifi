@@ -1,7 +1,7 @@
 """
 Core app: cross-cutting concerns used by every other app.
 
-SystemSettings - single-row branding/config table (Sections 4, 28)
+SystemSettings - per-tenant branding/config table (Sections 4, 28)
 AuditLog       - immutable record of admin actions (Section 25)
 Notification   - modular notification record (Section 26)
 """
@@ -10,11 +10,14 @@ from decimal import Decimal
 from django.conf import settings
 from django.db import models
 
+from apps.tenants.context import get_current_tenant
+from apps.tenants.models import TenantOwnedModel
 
-class SystemSettings(models.Model):
+
+class SystemSettings(TenantOwnedModel):
     """
-    Deliberately a singleton (id is always 1). Every branding string the
-    templates use comes from here, never hard-coded, per Section 4.
+    One settings row per business. Every branding string the templates use
+    comes from the active tenant's row, never hard-coded.
     """
     business_name = models.CharField(max_length=100, default='LOGIC ISP')
     logo = models.ImageField(upload_to='branding/', blank=True, null=True)
@@ -56,24 +59,24 @@ class SystemSettings(models.Model):
         db_table = 'core_systemsettings'
         verbose_name = 'System Settings'
         verbose_name_plural = 'System Settings'
-
-    def save(self, *args, **kwargs):
-        self.pk = 1  # enforce singleton
-        super().save(*args, **kwargs)
+        constraints = [
+            models.UniqueConstraint(fields=['tenant'], name='unique_system_settings_per_tenant'),
+        ]
 
     def delete(self, *args, **kwargs):
         pass  # singleton row is never deleted
 
     @classmethod
     def load(cls):
-        obj, _ = cls.objects.get_or_create(pk=1)
+        tenant = get_current_tenant()
+        obj, _ = cls.objects.get_or_create(tenant_id=tenant.pk if tenant else 1)
         return obj
 
     def __str__(self):
         return self.business_name
 
 
-class AuditLog(models.Model):
+class AuditLog(TenantOwnedModel):
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='audit_logs'
     )
@@ -94,7 +97,7 @@ class AuditLog(models.Model):
         return f'{self.actor}: {self.action} @ {self.created_at:%Y-%m-%d %H:%M}'
 
 
-class CustomerFeedback(models.Model):
+class CustomerFeedback(TenantOwnedModel):
     """
     Recommendation / customer-experience inquiry box shown on the captive
     portal landing page, right after the customer connects. Deliberately
@@ -125,7 +128,7 @@ class CustomerFeedback(models.Model):
         return f'{self.name or "Anonymous"} ({self.phone_number})   {self.created_at:%d %b %Y}'
 
 
-class TimeAdjustmentRequest(models.Model):
+class TimeAdjustmentRequest(TenantOwnedModel):
     """
     A shareholder who has used up their daily time-adjustment allowance
     (see apps/core/time_adjustments.py) asks the Main Admin for more. The
@@ -159,7 +162,7 @@ class TimeAdjustmentRequest(models.Model):
         return f'{self.requester} - {self.status} ({self.created_at:%d %b %Y %H:%M})'
 
 
-class Notification(models.Model):
+class Notification(TenantOwnedModel):
     """
     Modular by design (Section 26): `channel` decides who eventually
     delivers it (SMS/email/WhatsApp/push workers can all read this same

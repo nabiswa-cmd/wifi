@@ -6,32 +6,46 @@ seed, not code.
 """
 from django.db import models
 
+from apps.tenants.managers import TenantScopedManager
+from apps.tenants.models import TenantScopedModel
 
-class PackageProfile(models.Model):
+
+class PackageProfile(TenantScopedModel):
     """
     A reusable bandwidth/session template a package can point at, kept
     separate from InternetPackage so the same shaping rule (e.g. '5 Mbps,
     2 devices') can back several priced packages without duplication.
     """
-    name = models.CharField(max_length=100, unique=True)
+    name = models.CharField(max_length=100)
+    tenant = models.ForeignKey(
+        'tenants.Tenant', on_delete=models.PROTECT, related_name='package_profiles', default=1,
+    )
     download_speed_kbps = models.PositiveIntegerField(help_text='Download speed in kbps')
     upload_speed_kbps = models.PositiveIntegerField(help_text='Upload speed in kbps')
     session_timeout_seconds = models.PositiveIntegerField(blank=True, null=True)
 
+    objects = TenantScopedManager()
+
     class Meta:
         db_table = 'packages_packageprofile'
+        constraints = [
+            models.UniqueConstraint(fields=['tenant', 'name'], name='unique_package_profile_name_per_tenant'),
+        ]
 
     def __str__(self):
         return self.name
 
 
-class InternetPackage(models.Model):
+class InternetPackage(TenantScopedModel):
     class DurationUnit(models.TextChoices):
         MINUTES = 'MINUTES', 'Minutes'
         HOURS = 'HOURS', 'Hours'
         DAYS = 'DAYS', 'Days'
 
     name = models.CharField(max_length=100)
+    tenant = models.ForeignKey(
+        'tenants.Tenant', on_delete=models.PROTECT, related_name='packages', default=1,
+    )
     description = models.TextField(blank=True)
     price = models.DecimalField(max_digits=10, decimal_places=2)
     duration = models.PositiveIntegerField(help_text='Numeric duration, combined with duration_unit')
@@ -64,6 +78,8 @@ class InternetPackage(models.Model):
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    objects = TenantScopedManager()
 
     class Meta:
         db_table = 'packages_internetpackage'

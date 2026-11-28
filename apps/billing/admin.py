@@ -175,7 +175,7 @@ class EarningsPeriodAdmin(admin.ModelAdmin):
     list_display = ('label', 'start_at', 'end_at', 'mpesa_total', 'adjustments', 'displayed_total',
                     'distributable_profit', 'paid_out_at')
     readonly_fields = ('mpesa_total', 'adjustments', 'displayed_total', 'revenue', 'subscription_cost',
-                       'distributable_profit', 'closed_by', 'paid_out_at', 'paid_out_by')
+                       'distributable_profit', 'closed_by', 'paid_out_at', 'paid_out_by', 'tenant')
     inlines = [EarningsAdjustmentInline]
 
     @admin.display(description='M-Pesa total (calculated)')

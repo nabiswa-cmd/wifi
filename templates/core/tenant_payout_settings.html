@@ -1,0 +1,36 @@
+{% extends "core/admin_base.html" %}
+
+{% block admin_title %}Settlement Details{% endblock %}
+
+{% block admin_content %}
+<div class="card" style="max-width:680px;">
+  <h2>Manual settlement details</h2>
+  <p>
+    Enter where LOGIC ISP should send your tenant's funds. The platform
+    currently collects customer payments through its shared Daraja account
+    and settles with tenants manually. Automated B2C payouts are not enabled.
+  </p>
+
+  <form method="post">
+    {% csrf_token %}
+    {% if form.non_field_errors %}
+      <div class="badge-danger">{{ form.non_field_errors }}</div>
+    {% endif %}
+    {% for field in form %}
+      <div style="margin:14px 0;">
+        <label for="{{ field.id_for_label }}" style="display:block;margin-bottom:6px;font-weight:600;">
+          {{ field.label }}
+        </label>
+        {{ field }}
+        {% if field.help_text %}
+          <small style="display:block;color:var(--color-text-muted);margin-top:4px;">{{ field.help_text }}</small>
+        {% endif %}
+        {% for error in field.errors %}
+          <div class="badge-danger" style="margin-top:4px;">{{ error }}</div>
+        {% endfor %}
+      </div>
+    {% endfor %}
+    <button class="btn" type="submit">Save settlement details</button>
+  </form>
+</div>
+{% endblock %}

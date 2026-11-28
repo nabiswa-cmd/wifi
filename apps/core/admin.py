@@ -4,7 +4,7 @@ from .models import SystemSettings, AuditLog, Notification, CustomerFeedback
 
 @admin.register(SystemSettings)
 class SystemSettingsAdmin(admin.ModelAdmin):
-    """Only one row ever exists; this admin just edits it (Section 4/28)."""
+    """One settings row per business; this admin edits the current tenant's row."""
 
     def has_add_permission(self, request):
         return not SystemSettings.objects.exists()

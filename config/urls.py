@@ -11,5 +11,6 @@ urlpatterns = [
     path('points/', include('apps.loyalty.urls')),       # Loyalty points (customer-facing)
     path('vouchers/', include('apps.vouchers.urls')),   # Voucher redemption (Section 19)
     path('media/<path:path>', serve_media, {'document_root': settings.MEDIA_ROOT}),
+    path('', include('apps.tenants.urls')),
     path('', include('apps.customers.urls')),          # Customer-facing captive portal (Section 9)
 ]

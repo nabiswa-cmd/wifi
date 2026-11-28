@@ -1,0 +1,22 @@
+[Unit]
+Description=LOGIC ISP background worker
+After=network.target postgresql.service logicisp-web.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=logicisp
+Group=logicisp
+WorkingDirectory=/srv/logicisp
+EnvironmentFile=/etc/logicisp/logicisp.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/srv/logicisp/venv/bin/python /srv/logicisp/worker.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

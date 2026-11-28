@@ -1,0 +1,10 @@
+Hello {{ owner_name }},
+
+Welcome to LOGIC ISP. Your tenant admin portal for {{ business_name }} is ready:
+
+{{ portal_url }}
+
+Sign in there to finish your business setup, configure your router, and manage your customers and internet packages.
+
+Welcome aboard,
+The LOGIC ISP team

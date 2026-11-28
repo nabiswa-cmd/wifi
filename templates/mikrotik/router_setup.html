@@ -1,0 +1,91 @@
+{% extends "core/admin_base.html" %}
+{% block admin_title %}MikroTik Router Setup{% endblock %}
+{% block admin_content %}
+<div class="card">
+  <h2>Set up your MikroTik router</h2>
+  <p>This setup belongs to the current business. Follow the steps in order; the website will not connect to or change the router by itself.</p>
+  <ol>
+    <li>Connect to the router with Winbox and open <strong>New Terminal</strong>. Back up the current configuration with <code>/export file=before-logic-setup</code>.</li>
+    <li>Run <code>/interface print</code> and identify the actual WAN uplink and LAN/customer-facing interface. Do not assume interface names or paste settings that conflict with an existing network.</li>
+    <li>In Winbox, create a dedicated user under <strong>System &gt; Users</strong> with the <code>read</code>, <code>write</code>, and <code>api</code> policies. Enter that account and the router's LAN-reachable address/API port below. The preview enables the API service but does not create or change router users or expose its password.</li>
+    <li>Choose Hotspot, PPPoE, or both, enter the interface and address details, save, then review and copy the generated commands into Winbox Terminal.</li>
+    <li>Start the LOGIC ISP agent on an always-on computer on the router's LAN. Wait for a recent heartbeat and a <strong>Connected</strong> status below before selling access.</li>
+  </ol>
+  <p><strong>Why is an agent required?</strong> The web app runs on a VPS and cannot initiate a connection to a router behind your office LAN/NAT. The on-site agent connects to the router locally and securely polls the web app over HTTPS.</p>
+  {% if routers %}
+  <div class="chip-row" aria-label="Configured routers">
+    {% for item in routers %}
+    <a class="chip {% if router.id == item.id %}active{% endif %}" href="{% url 'core:router_setup' %}?router={{ item.id }}">
+      {{ item.name }}{% if not item.is_active %} (inactive){% endif %}
+    </a>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <p><a class="btn" href="{% url 'core:router_setup' %}">Add router</a></p>
+</div>
+
+{% if agent_token %}
+<div class="card" role="alert">
+  <h3>Connect the on-site agent</h3>
+  <p>Copy these settings now. The agent token is shown once and only its hash is stored. Replace the password placeholder with the same router API password configured in Winbox; never share or commit this file.</p>
+  <textarea readonly rows="9" style="width:100%;font-family:monospace" onclick="this.select()">DJANGO_BASE_URL={{ request.scheme }}://{{ request.get_host }}
+MIKROTIK_ROUTER_ID={{ router.id }}
+MIKROTIK_AGENT_API_KEY={{ agent_token }}
+MIKROTIK_HOST={{ router.host }}
+MIKROTIK_PORT={{ router.api_port }}
+MIKROTIK_USERNAME={{ router.username }}
+MIKROTIK_PASSWORD=REPLACE_WITH_ROUTER_API_PASSWORD
+MIKROTIK_USE_SSL={{ router.use_ssl|yesno:"true,false" }}</textarea>
+  <p>On a Windows computer on the same LAN, open PowerShell in the supplied <code>agent</code> folder, then install and start it:</p>
+  <p><a class="btn" href="{% url 'core:download_router_agent' %}">Download the on-site agent package</a></p>
+  <pre><code>py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env
+notepad .env
+.\.venv\Scripts\python.exe agent.py</code></pre>
+  <p>Paste the settings above into <code>.env</code>, replace the password placeholder, save it, and run the agent command. Keep the agent running while the router is in service.</p>
+</div>
+{% endif %}
+
+{% if saved and setup_script %}
+<div class="card">
+  <h3>RouterOS setup preview</h3>
+  <p><strong>Before applying:</strong> the preview does not factory-reset or erase the router, but its <code>add</code> commands can conflict with existing resources. Review the interfaces and IP ranges, make the backup above, then paste into Winbox Terminal. Click the commands and press Ctrl+C to copy.</p>
+  <textarea id="router-setup-script" readonly rows="24" style="width:100%;font-family:monospace" onclick="this.select()">{{ setup_script }}</textarea>
+</div>
+{% endif %}
+
+<div class="card">
+  <h3>{% if router %}Edit {{ router.name }}{% else %}Add router and network setup{% endif %}</h3>
+  <form method="post">
+    {% csrf_token %}
+    {% if router %}<input type="hidden" name="router_id" value="{{ router.id }}">{% endif %}
+    {{ router_form.as_p }}
+    <hr>
+    <h3>Network and service setup</h3>
+    <p>Use RouterOS interface names as displayed by <code>/interface print</code>. Choose a separate WAN and LAN interface. These commands create resources and may need adaptation if the router is already configured.</p>
+    {{ setup_form.as_p }}
+    <button class="btn" type="submit">Save and preview commands</button>
+  </form>
+</div>
+
+{% if router %}
+<div class="card">
+  <h3>Agent connection</h3>
+  <p>Current status:
+    {% if agent_status.connected %}<strong>Connected</strong>{% else %}<strong>Not connected</strong>{% endif %}
+    - {{ agent_status.detail }}
+  </p>
+  <p>Last heartbeat:
+    {% if router.last_checked_at %}{{ router.last_checked_at|date:"Y-m-d H:i:s T" }}{% else %}Never received{% endif %}
+  </p>
+  <p>Do not sell through this router until the agent shows <strong>Connected</strong>. If a previously connected agent stops checking in, its status changes to not connected after one minute.</p>
+  <p><a class="btn" href="{% url 'core:download_router_agent' %}">Download the on-site agent package</a></p>
+  <p>Rotating the token immediately invalidates the current agent credential. Update the agent's environment and restart it.</p>
+  <form method="post" action="{% url 'core:rotate_router_agent_token' router.id %}">
+    {% csrf_token %}
+    <button class="btn btn-danger-outline" type="submit">Rotate agent token</button>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

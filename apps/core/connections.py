@@ -153,8 +153,10 @@ def connect(sub_id, actor, mac='', ip=None):
     if not sub.payment_id and not sub.voucher_id:
         return False, 'This time was added by hand with no payment or voucher, so there is no device to reconnect.'
 
-    mac = clean_mac(mac) or known_mac(sub)
-    if not mac:
+    profile = getattr(sub.package, 'mikrotik_profile', None)
+    pppoe = bool(profile and profile.service_type == profile.ServiceType.PPPOE)
+    mac = '' if pppoe else (clean_mac(mac) or known_mac(sub))
+    if not pppoe and not mac:
         return False, ('No device is saved for this customer. Type the device MAC address '
                        '(AA:BB:CC:DD:EE:FF) and press Connect again.')
 
@@ -186,17 +188,20 @@ def connect(sub_id, actor, mac='', ip=None):
 
     _audit(actor, CONNECT_ACTION, sub, previous, {
         'status': sub.status, 'expiry_time': sub.expiry_time.isoformat() if sub.expiry_time else None,
-        'mac': mac, 'resumed': was_paused, 'warning': warning or '',
+        'mac': mac, 'mikrotik_username': sub.mikrotik_username if pppoe else '',
+        'resumed': was_paused, 'warning': warning or '',
     }, ip)
     if warning:
         return False, f'Queued, but: {warning}'
+    if pppoe:
+        return True, 'PPPoE account provisioning request queued for the assigned router.'
     return True, f'Connect request sent for {sub.customer.full_name}. The device should be online in a few seconds.'
 
 
 def disconnect(sub_id, actor, reason='', ip=None):
     """Returns (ok, message)."""
     from apps.billing.models import Subscription
-    from apps.mikrotik.models import InternetSession, MikroTikRouter
+    from apps.mikrotik.models import InternetSession
     from apps.mikrotik.services import MikroTikConnectionError, get_mikrotik_service
 
     now = timezone.now()
@@ -216,27 +221,54 @@ def disconnect(sub_id, actor, reason='', ip=None):
 
     # Router side. First everything cutoff_all_devices knows about (disables the
     # user, removes the MAC bypass and closes the sessions)...
-    sub.cutoff_all_devices()
-
-    # ...then the MACs saved on the payment / subscription, in case the device
-    # has bypass access but no open session row.
-    macs = {m for m in (clean_mac(sub.payment.mac_address) if sub.payment_id else '',
-                        clean_mac(sub.mikrotik_username)) if m}
-    macs.update(
-        clean_mac(m) for m in InternetSession.objects.filter(
-            Q(subscription=sub) | Q(payment__subscription=sub), status=InternetSession.Status.ACTIVE
-        ).values_list('mac_address', flat=True)
-    )
+    profile = getattr(sub.package, 'mikrotik_profile', None)
+    pppoe = bool(profile and profile.service_type == profile.ServiceType.PPPOE)
+    closed_sessions = sub.cutoff_all_devices()
+    if pppoe:
+        session_users = {
+            session.mikrotik_username for session in closed_sessions if session.mikrotik_username
+        }
+        identifiers = {sub.mikrotik_username} if sub.mikrotik_username else set()
+        identifiers.difference_update(session_users)
+    else:
+        session_users = {
+            clean_mac(session.mac_address) for session in closed_sessions
+            if clean_mac(session.mac_address)
+        }
+        # Also handle any saved MAC that has no session row.
+        identifiers = {
+            mac for mac in (
+                clean_mac(sub.payment.mac_address) if sub.payment_id else '',
+                clean_mac(sub.mikrotik_username),
+            ) if mac
+        }
+        identifiers.difference_update(session_users)
+        identifiers.update(
+            clean_mac(mac) for mac in InternetSession.objects.filter(
+                Q(subscription=sub) | Q(payment__subscription=sub), status=InternetSession.Status.ACTIVE
+            ).values_list('mac_address', flat=True) if clean_mac(mac)
+        )
     warning = ''
-    router = MikroTikRouter.objects.filter(is_active=True).first()
-    for mac in sorted(m for m in macs if m):
+    fallback_router = (
+        profile.router
+        if profile and profile.router.is_active and profile.router.tenant_id == sub.tenant_id
+        else None
+    )
+    for identifier in sorted(identifiers):
+        if not fallback_router:
+            warning = ' No active MikroTik router is mapped to this package.'
+            continue
         try:
-            service = get_mikrotik_service(router)
-            service.unbypass_mac(mac)
-            service.disable_user(mac)
-            service.disconnect_user(mac)
+            service = get_mikrotik_service(fallback_router)
+            if pppoe:
+                service.disable_pppoe_user(identifier)
+                service.disconnect_pppoe_user(identifier)
+            else:
+                service.unbypass_mac(identifier)
+                service.disable_user(identifier)
+                service.disconnect_user(identifier)
         except MikroTikConnectionError as exc:
-            logger.warning('Disconnect %s: router not reachable for %s: %s', sub.pk, mac, exc)
+            logger.warning('Disconnect %s: router not reachable for %s: %s', sub.pk, identifier, exc)
             warning = ' The router could not be reached, so the device may stay online until it is.'
     InternetSession.objects.filter(
         Q(subscription=sub) | Q(payment__subscription=sub), status=InternetSession.Status.ACTIVE

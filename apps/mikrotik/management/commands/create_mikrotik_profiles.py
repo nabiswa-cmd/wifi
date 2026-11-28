@@ -6,7 +6,7 @@ duration lines up exactly and unambiguously  anything else is left for
 you to assign by hand in admin (Section 15: never guess a mapping).
 
 Usage:
-    python manage.py create_mikrotik_profiles
+    python manage.py create_mikrotik_profiles   # only when exactly one active router exists
     python manage.py create_mikrotik_profiles --router-id 2   # if you have more than one
 """
 from django.core.management.base import BaseCommand, CommandError
@@ -44,11 +44,13 @@ class Command(BaseCommand):
                              help='Router to attach profiles to. Defaults to the active router.')
 
     def handle(self, *args, **options):
-        router = (
-            MikroTikRouter.objects.filter(id=options['router_id']).first()
-            if options['router_id'] else
-            MikroTikRouter.objects.filter(is_active=True).first()
-        )
+        if options['router_id']:
+            router = MikroTikRouter.objects.filter(id=options['router_id']).first()
+        else:
+            active_routers = list(MikroTikRouter.objects.filter(is_active=True)[:2])
+            if len(active_routers) > 1:
+                raise CommandError('Multiple active routers exist. Pass --router-id to choose one explicitly.')
+            router = active_routers[0] if active_routers else None
         if not router:
             raise CommandError('No router found. Pass --router-id or set one active=True in admin first.')
 
@@ -58,7 +60,9 @@ class Command(BaseCommand):
         profiles_by_id = {}
         for name, timeout, shared_users, minutes in PROFILES:
             profile, was_created = MikroTikProfile.objects.update_or_create(
-                router=router, profile_name=name,
+                router=router,
+                service_type=MikroTikProfile.ServiceType.HOTSPOT,
+                profile_name=name,
                 defaults={'session_timeout': timeout},
             )
             profiles_by_id[minutes] = profile
@@ -70,10 +74,16 @@ class Command(BaseCommand):
 
         # Auto-link packages whose duration matches exactly one profile above.
         self.stdout.write('Matching packages by duration...\n')
-        linked, skipped = 0, []
-        for pkg in InternetPackage.objects.all():
+        linked, skipped, preserved_pppoe = 0, [], []
+        for pkg in InternetPackage.objects.filter(tenant=router.tenant):
             minutes = package_duration_minutes(pkg)
             profile = profiles_by_id.get(minutes)
+            if (
+                profile and pkg.mikrotik_profile_id
+                and pkg.mikrotik_profile.service_type == MikroTikProfile.ServiceType.PPPOE
+            ):
+                preserved_pppoe.append(pkg.name)
+                continue
             if profile and pkg.mikrotik_profile_id != profile.id:
                 pkg.mikrotik_profile = profile
                 pkg.save(update_fields=['mikrotik_profile', 'updated_at'])
@@ -88,3 +98,7 @@ class Command(BaseCommand):
                 f"Couldn't auto-match (no profile with that exact duration)  "
                 f"set these manually in admin: {', '.join(skipped)}"
             ))
+        if preserved_pppoe:
+            self.stdout.write(
+                f"Preserved PPPoE package mappings: {', '.join(preserved_pppoe)}"
+            )

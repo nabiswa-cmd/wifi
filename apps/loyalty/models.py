@@ -21,9 +21,11 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.db import models
 
+from apps.tenants.models import TenantOwnedModel
 
-class LoyaltyConfig(models.Model):
-    """Singleton (pk=1) holding the programme's rules. Edited in Django admin."""
+
+class LoyaltyConfig(TenantOwnedModel):
+    """Per-tenant settings for the loyalty programme."""
     enabled = models.BooleanField(default=False, help_text='Master switch. Nothing is earned or redeemable while off.')
     ksh_per_point = models.DecimalField(
         max_digits=8, decimal_places=2, default=Decimal('10.00'),
@@ -56,24 +58,26 @@ class LoyaltyConfig(models.Model):
     class Meta:
         verbose_name = 'Loyalty settings'
         verbose_name_plural = 'Loyalty settings'
-
-    def save(self, *args, **kwargs):
-        self.pk = 1
-        super().save(*args, **kwargs)
+        constraints = [
+            models.UniqueConstraint(fields=['tenant'], name='unique_loyalty_config_per_tenant'),
+        ]
 
     def delete(self, *args, **kwargs):
         pass
 
     @classmethod
     def load(cls):
-        obj, _ = cls.objects.get_or_create(pk=1)
+        from apps.tenants.context import get_current_tenant
+
+        tenant = get_current_tenant()
+        obj, _ = cls.objects.get_or_create(tenant_id=tenant.pk if tenant else 1)
         return obj
 
     def __str__(self):
         return 'Loyalty settings'
 
 
-class LoyaltyReward(models.Model):
+class LoyaltyReward(TenantOwnedModel):
     package = models.OneToOneField('packages.InternetPackage', on_delete=models.CASCADE, related_name='loyalty_reward')
     points_cost = models.PositiveIntegerField()
     is_active = models.BooleanField(default=True)
@@ -112,7 +116,7 @@ class LoyaltyReward(models.Model):
         return f'{self.package.name} for {self.points_cost} points'
 
 
-class PointsLedger(models.Model):
+class PointsLedger(TenantOwnedModel):
     class Kind(models.TextChoices):
         EARN = 'EARN', 'Earned from payment'
         REDEEM = 'REDEEM', 'Redeemed for voucher'

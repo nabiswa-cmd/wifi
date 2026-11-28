@@ -1,90 +1,211 @@
-# Deploying to Railway
+# VPS deployment
 
-This replaces the Vercel setup. Railway can run the two things Vercel
-couldn't: a persistent worker process (`worker.py`) and, if you ever want
-it, a straight Postgres add-on (though you can also keep Supabase   the
-`DATABASE_URL` env var is all that matters, Railway doesn't care where
-Postgres lives).
+This guide targets an Ubuntu or Debian VPS with PostgreSQL, Nginx, Gunicorn,
+and systemd. The main domain belongs to the platform's default `logic-isp`
+tenant; each additional tenant uses `tenant-slug.example.com`.
 
-## 1. Push this repo to GitHub (if it isn't already)
+## 1. DNS and network
 
-Railway deploys from a GitHub repo, so make sure everything in this
-message's file list is committed and pushed.
+Replace `example.com` and `203.0.113.10` with your domain and VPS IP:
 
-## 2. Create the Railway project
+- Add an `A` record for `@` pointing to the VPS.
+- Add an `A` record for `*` pointing to the VPS.
+- Add matching `AAAA` records only if the VPS has working public IPv6.
+- Allow inbound TCP ports 80 and 443, and SSH from trusted addresses.
+- Do not expose PostgreSQL (5432) or Gunicorn (8000) publicly.
 
-1. https://railway.app → New Project → Deploy from GitHub repo → pick this repo.
-2. Railway auto-detects Python via `nixpacks.toml` / `requirements.txt` and
-   the `Procfile`. It will create one service by default   that's your
-   `web` process (gunicorn).
-3. Add a **second service** from the same repo for the worker: New →
-   GitHub Repo → same repo again → in that service's Settings → Deploy,
-   set **Custom Start Command** to `python worker.py` (Railway can only
-   auto-pick the first Procfile entry per service, so the second service
-   needs this set explicitly).
+Wildcard HTTPS certificates require a DNS-01 challenge. A normal HTTP
+Let's Encrypt challenge does not issue certificates for `*.example.com`.
+Use your DNS provider's Certbot plugin/API, or another trusted DNS-01
+client. Include both `example.com` and `*.example.com` in the certificate.
 
-## 3. Environment variables
+## 2. Install services and create the database
 
-Set these on **both** services (web and worker)   Railway lets you share
-a variable group across services, which is worth doing since most of
-these are identical:
-
-| Variable | Example | Notes |
-|---|---|---|
-| `DJANGO_SECRET_KEY` | (long random string) | generate with `python -c "import secrets;print(secrets.token_urlsafe(50))"` |
-| `DJANGO_DEBUG` | `False` | |
-| `ALLOWED_HOSTS` | `your-app.up.railway.app` | comma-separated if you add a custom domain |
-| `CSRF_TRUSTED_ORIGINS` | `https://your-app.up.railway.app` | must include `https://` |
-| `DATABASE_URL` | `postgres://...` | your Supabase (or Railway Postgres) connection string |
-| `DEFAULT_TIMEZONE` | `Africa/Nairobi` | |
-| `CORS_ALLOWED_ORIGINS` | (blank unless you have a separate frontend) | |
-| `MPESA_ENV` | `production` when you go live, `sandbox` until then | |
-| `MPESA_CONSUMER_KEY` / `MPESA_CONSUMER_SECRET` | from your Daraja app | |
-| `MPESA_SHORTCODE` | your Paybill/Till HO number | |
-| `MPESA_TILL_NUMBER` | leave blank if Paybill, set if Buy Goods Till | |
-| `MPESA_PASSKEY` | from Daraja | |
-| `MPESA_CALLBACK_URL` | `https://your-app.up.railway.app/api/mpesa/callback/` | Safaricom posts here |
-| `MPESA_ACCOUNT_TYPE` | `TILL` or `PAYBILL` | |
-| `INTERNAL_TASK_TOKEN` | (long random string) | only needed if you later expose the `/api/internal/...` HTTP variant instead of the worker |
-| `MIKROTIK_AGENT_API_KEY` | (long random string) | must match the on-site agent's `.env`   see `agent/README.md` |
-| `EMAIL_HOST_USER` | `yourcompany@gmail.com` | Gmail address the shareholder-portal emails send from |
-| `EMAIL_HOST_PASSWORD` | (16-char Gmail App Password) | Google Account → Security → App passwords; NOT your normal Gmail password |
-| `DEFAULT_FROM_EMAIL` | `yourcompany@gmail.com` | defaults to `EMAIL_HOST_USER` if unset |
-| `ADMIN_NOTIFICATION_EMAIL` | `nabiswaj8@gmail.com` | every new withdrawal request emails this address |
-
-`PORT` is set automatically by Railway   don't set it yourself.
-
-## 4. First deploy
-
-Railway runs the `release:` line in the Procfile (`migrate --noinput`)
-before every deploy, and `nixpacks.toml`'s build phase runs
-`collectstatic` during the build. Once both services show "Active":
+Install Python, PostgreSQL, Nginx, and the PostgreSQL build dependencies:
 
 ```bash
-# from your local machine, pointed at the same DATABASE_URL, or via
-# Railway's own shell (railway run ...):
-python manage.py createsuperuser
-python manage.py loaddata apps/packages/fixtures/initial_packages.json
+sudo apt update
+sudo apt install -y git python3-venv python3-dev build-essential libpq-dev \
+  postgresql nginx
+sudo -u postgres psql
 ```
 
-Visit `https://your-app.up.railway.app/` for the customer portal,
-`/admin-portal/login/` for staff, `/django-admin/` for Django admin.
+In the PostgreSQL prompt, use a unique password:
 
-## 5. Set the M-Pesa callback in Daraja
+```sql
+CREATE USER logicisp WITH PASSWORD 'replace-with-a-long-unique-password';
+CREATE DATABASE logicisp OWNER logicisp;
+\q
+```
 
-In your Daraja app config, set the callback URL to
-`https://your-app.up.railway.app/api/mpesa/callback/`.
+Create a dedicated application account and install the code under
+`/srv/logicisp`. Keep the project and virtual environment readable by the
+service account; create writable media storage separately:
 
-## 6. Connect the RB941
+```bash
+sudo adduser --system --group --home /srv/logicisp logicisp
+sudo install -d -o logicisp -g logicisp /srv/logicisp/media
+```
 
-The web/worker services above are the cloud side. The router itself is on
-your local network and needs the on-site agent   that's a **separate**
-setup, on a **separate** always-on machine near the router. Full
-instructions: `agent/README.md`.
+Clone or copy this repository to `/srv/logicisp`, then install dependencies:
 
-## 7. Vercel cleanup
+```bash
+cd /srv/logicisp
+sudo -u logicisp python3 -m venv venv
+sudo -u logicisp venv/bin/pip install -r requirements.txt
+```
 
-`vercel.json` is now unused   safe to delete, or leave it (Railway
-ignores it). If the Vercel project is still live, remove/disable it so
-you don't end up running the same app on both platforms with two
-different databases pointed at by mistake.
+## 3. Configure the application
+
+Create the restricted environment file and open it for editing:
+
+```bash
+sudo install -d -o root -g logicisp -m 0750 /etc/logicisp
+sudo install -o root -g logicisp -m 0640 /dev/null /etc/logicisp/logicisp.env
+sudoedit /etc/logicisp/logicisp.env
+```
+
+Set its values as below. Never commit this file or put real secrets in the
+repository:
+
+```dotenv
+DJANGO_SECRET_KEY=generate-a-long-random-secret
+DARAJA_CREDENTIALS_KEY=generate-a-different-long-random-secret
+MIKROTIK_CREDENTIALS_KEY=generate-another-long-random-secret
+DJANGO_DEBUG=False
+PLATFORM_BASE_DOMAIN=example.com
+PLATFORM_DEFAULT_TENANT_SLUG=logic-isp
+ALLOWED_HOSTS=example.com,.example.com
+CSRF_TRUSTED_ORIGINS=https://example.com,https://*.example.com
+DATABASE_URL=postgres://logicisp:URL_ENCODED_PASSWORD@127.0.0.1:5432/logicisp
+DATABASE_SSL_REQUIRE=False
+SECURE_SSL_REDIRECT=True
+DEFAULT_TIMEZONE=Africa/Nairobi
+EMAIL_HOST=smtp.gmail.com
+EMAIL_PORT=587
+EMAIL_USE_TLS=True
+EMAIL_HOST_USER=your-mailbox@gmail.com
+EMAIL_HOST_PASSWORD=use-a-gmail-app-password
+DEFAULT_FROM_EMAIL=LOGIC ISP <your-mailbox@gmail.com>
+GOOGLE_OAUTH_CLIENT_ID=your-google-oauth-client-id
+GOOGLE_OAUTH_CLIENT_SECRET=your-google-oauth-client-secret
+```
+
+Generate secret values with
+`python -c "import secrets; print(secrets.token_urlsafe(50))"`. URL-encode
+reserved characters in the PostgreSQL password. Keep
+`DJANGO_SECRET_KEY`, `DARAJA_CREDENTIALS_KEY`, and
+`MIKROTIK_CREDENTIALS_KEY` stable across releases. Changing the Daraja key
+prevents the application from decrypting saved tenant credentials; changing
+the MikroTik key affects derived PPPoE subscriber passwords.
+
+The current customer STK flow continues to use the shared platform Daraja
+account. Configure its `MPESA_ENV`, `MPESA_CONSUMER_KEY`,
+`MPESA_CONSUMER_SECRET`, `MPESA_SHORTCODE`, `MPESA_TILL_NUMBER`,
+`MPESA_PASSKEY`, and `MPESA_ACCOUNT_TYPE` values here. Per-tenant Daraja
+credentials can be saved by a platform superuser, but are staged for later
+use. Tenant payout destinations are encrypted and used for manual settlement;
+automated B2C payouts are not enabled.
+
+Apply migrations, collect static files, and create the platform superuser.
+The service account can read the restricted environment file through its
+group membership; load it in each command's shell:
+
+```bash
+cd /srv/logicisp
+sudo -u logicisp sh -c 'set -a; . /etc/logicisp/logicisp.env; set +a; venv/bin/python manage.py migrate'
+sudo -u logicisp sh -c 'set -a; . /etc/logicisp/logicisp.env; set +a; venv/bin/python manage.py collectstatic --noinput'
+sudo -u logicisp sh -c 'set -a; . /etc/logicisp/logicisp.env; set +a; venv/bin/python manage.py createsuperuser'
+```
+
+The initial `logic-isp` tenant is created by the tenant migration. Log into
+`https://example.com/django-admin/` using the superuser for platform
+administration. ISP owners can register at `https://example.com/signup/` with
+email verification or Google. A verified signup creates a trial tenant and its
+initial Admin membership, then opens that tenant's
+`https://tenant-slug.example.com/admin-portal/` dashboard. Google OAuth uses
+the exact callback URL `https://example.com/signup/google/callback/`; register
+it in the Google OAuth client. The email SMTP settings above are required for
+OTP and welcome emails. Keep the session cookie domain on the platform's
+wildcard subdomains (the default follows `PLATFORM_BASE_DOMAIN`).
+
+For Gmail SMTP, use a Google App Password (not the account's normal password)
+and set `DEFAULT_FROM_EMAIL` to an address permitted by that mailbox. Configure
+the Google OAuth web client with the callback URL above and keep its client
+secret only in the restricted VPS environment file.
+
+The customer and staff portals resolve tenants by hostname. Each tenant uses
+the same application but receives a different subdomain and tenant-scoped
+records. The Nginx wildcard host and wildcard TLS certificate are required
+for these tenant portals.
+
+With `PLATFORM_BASE_DOMAIN` configured, STK requests send their callback to
+the same tenant hostname that initiated payment, so the callback is resolved
+inside that tenant's data scope.
+
+## 4. Install systemd services
+
+Copy the included unit files and enable the web and background worker:
+
+```bash
+sudo cp deploy/logicisp-web.service /etc/systemd/system/
+sudo cp deploy/logicisp-worker.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now logicisp-web logicisp-worker
+sudo systemctl status logicisp-web logicisp-worker
+```
+
+The web unit binds Gunicorn only to `127.0.0.1:8000`. The worker runs
+subscription expiry and MikroTik synchronization commands independently of
+web requests. Inspect logs with:
+
+```bash
+sudo journalctl -u logicisp-web -u logicisp-worker -f
+```
+
+## 5. Configure Nginx and TLS
+
+Copy `deploy/nginx-logicisp.conf` to `/etc/nginx/sites-available/logicisp`,
+replace `example.com` and the certificate paths, enable the site, and check
+the configuration:
+
+```bash
+sudo ln -s /etc/nginx/sites-available/logicisp /etc/nginx/sites-enabled/logicisp
+# On a fresh Nginx install, disable its packaged default site if present.
+if [ -L /etc/nginx/sites-enabled/default ]; then
+  sudo unlink /etc/nginx/sites-enabled/default
+fi
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+The sample Nginx configuration redirects HTTP to HTTPS, passes the original
+host and HTTPS scheme to Django, and serves `/static/` and `/media/` from
+their persistent VPS directories. Keep the Nginx `server_name` wildcard and
+the TLS certificate's wildcard name aligned with `PLATFORM_BASE_DOMAIN`.
+Unknown HTTP/HTTPS hostnames are closed at Nginx rather than being redirected
+or proxied to the application.
+
+After both services and Nginx are running, verify the site and tenant routing.
+Replace `new-isp` with a tenant slug you created in Django Admin:
+
+```bash
+curl --fail --silent --show-error -o /dev/null -w '%{http_code}\n' https://example.com/
+curl --fail --silent --show-error -o /dev/null -w '%{http_code}\n' https://new-isp.example.com/
+sudo systemctl is-active logicisp-web logicisp-worker nginx postgresql
+```
+
+## 6. Backups and operations
+
+- Back up PostgreSQL and `/srv/logicisp/media` off the VPS, and test restores.
+- Keep the OS, Python dependencies, Nginx, and PostgreSQL updated.
+- Review logs and configure monitoring for both systemd services.
+- Restrict admin access and SSH; use strong, unique passwords and MFA where
+  available.
+- Do not expose the MikroTik API to the public internet. Install the
+  on-site agent near the router using [agent/README.md](agent/README.md).
+
+This deployment configures the web app and tenant routing. DNS, certificate
+issuance, and live router connectivity cannot be verified until the domain
+and VPS exist. M-Pesa credentials/callbacks and router agent credentials
+must be configured separately before testing those integrations.

@@ -5,7 +5,7 @@ NABISWA WIFI on-site agent.
 Runs on a small always-on machine on the SAME LAN as the MikroTik router
 (a Raspberry Pi, an old laptop, a $5 VPS with a WireGuard tunnel into the
 LAN   anything that can reach the router's API port). Django itself never
-opens a socket to the router (it's on Railway/Vercel, the router is
+opens a socket to the router (the router is
 behind NAT)   this script is the bridge:
 
   1. Polls  GET  /api/mikrotik/jobs/pending/   for queued work
@@ -55,7 +55,10 @@ ROUTER_PASSWORD = os.environ['MIKROTIK_PASSWORD']
 ROUTER_USE_SSL = os.environ.get('MIKROTIK_USE_SSL', 'false').lower() == 'true'
 
 DJANGO_BASE_URL = os.environ['DJANGO_BASE_URL'].rstrip('/')  # e.g. https://your-app.up.railway.app
-AGENT_API_KEY = os.environ['MIKROTIK_AGENT_API_KEY']         # must match Django's setting of the same name
+AGENT_API_KEY = os.environ['MIKROTIK_AGENT_API_KEY']         # per-router token from the router setup page
+ROUTER_ID = os.environ.get('MIKROTIK_ROUTER_ID', '').strip()
+if ROUTER_ID and not ROUTER_ID.isdecimal():
+    raise ValueError('MIKROTIK_ROUTER_ID must be the numeric router ID shown on the setup page')
 
 # Only used as the backoff after an error now  the long-poll wait
 # below is what governs how quickly a new job gets picked up.
@@ -64,6 +67,8 @@ LONG_POLL_WAIT = float(os.environ.get('AGENT_LONG_POLL_WAIT', '8'))
 HTTP_TIMEOUT = float(os.environ.get('AGENT_HTTP_TIMEOUT', LONG_POLL_WAIT + 10))
 
 HEADERS = {'Authorization': f'Bearer {AGENT_API_KEY}', 'Content-Type': 'application/json'}
+if ROUTER_ID:
+    HEADERS['X-MikroTik-Router-ID'] = ROUTER_ID
 
 # FUP monitoring: how often to read per-device byte counters from the router. This is ONE
 # read-only print of the (tiny) hotspot host table per interval, piggybacked on the heartbeat
@@ -97,6 +102,13 @@ def _hotspot_users(api):
 def _hotspot_active(api):
     return api.path('ip', 'hotspot', 'active')
 
+def _pppoe_secrets(api):
+    return api.path('ppp', 'secret')
+
+
+def _pppoe_active(api):
+    return api.path('ppp', 'active')
+
 
 def _find_user_id(api, username):
     for row in _hotspot_users(api):
@@ -109,10 +121,71 @@ def _find_active_ids(api, username):
     return [row.get('.id') for row in _hotspot_active(api) if row.get('user') == username]
 
 
+def _find_pppoe_secret_id(api, username):
+    for row in _pppoe_secrets(api):
+        if row.get('name') == username:
+            return row.get('.id')
+    return None
+
+
+def _find_pppoe_active_ids(api, username):
+    return [row.get('.id') for row in _pppoe_active(api) if row.get('name') == username]
+
+
 # --- Job execution -------------------------------------------------------
 def run_job(api, job):
     job_type = job['job_type']
     payload = job['payload']
+
+    if job_type == 'CREATE_PPPOE_SECRET':
+        secrets = _pppoe_secrets(api)
+        username = payload['username']
+        fields = {
+            'password': payload['password'],
+            'profile': payload['profile_name'],
+            'service': 'pppoe',
+            'disabled': 'no',
+        }
+        existing = _find_pppoe_secret_id(api, username)
+        if existing:
+            secrets.update(**{'.id': existing, **fields})
+        else:
+            secrets.add(name=username, **fields)
+        return 'created/updated PPPoE subscriber'
+
+    if job_type == 'DISABLE_PPPOE_SECRET':
+        secrets = _pppoe_secrets(api)
+        secret_id = _find_pppoe_secret_id(api, payload['username'])
+        if not secret_id:
+            raise LookupError(f"no PPPoE secret named {payload['username']!r}")
+        secrets.update(**{'.id': secret_id, 'disabled': 'yes'})
+        for active_id in _find_pppoe_active_ids(api, payload['username']):
+            _pppoe_active(api).remove(active_id)
+        return 'disabled PPPoE subscriber'
+
+    if job_type == 'ACTIVATE_PPPOE_SECRET':
+        secret_id = _find_pppoe_secret_id(api, payload['username'])
+        if not secret_id:
+            raise LookupError(f"no PPPoE secret named {payload['username']!r}")
+        _pppoe_secrets(api).update(**{'.id': secret_id, 'disabled': 'no'})
+        return 'activated PPPoE subscriber'
+
+    if job_type == 'DELETE_PPPOE_SECRET':
+        secrets = _pppoe_secrets(api)
+        secret_id = _find_pppoe_secret_id(api, payload['username'])
+        if secret_id:
+            secrets.remove(secret_id)
+        for active_id in _find_pppoe_active_ids(api, payload['username']):
+            _pppoe_active(api).remove(active_id)
+        return 'deleted PPPoE subscriber'
+
+    if job_type == 'DISCONNECT_PPPOE_USER':
+        active_api = _pppoe_active(api)
+        active_ids = _find_pppoe_active_ids(api, payload['username'])
+        for active_id in active_ids:
+            active_api.remove(active_id)
+        return f'disconnected {len(active_ids)} PPPoE session(s)'
+
     users = _hotspot_users(api)
     active = _hotspot_active(api)
 
@@ -258,12 +331,37 @@ def send_heartbeat(api):
                 'uptime': r.get('uptime'),
                 'bytes_in': r.get('bytes-in'),
                 'bytes_out': r.get('bytes-out'),
+                'service_type': 'HOTSPOT',
             }
             for r in _hotspot_active(api)
         ]
     except LibRouterosError as exc:
         log.warning('Could not read router state for heartbeat snapshot: %s', exc)
 
+    try:
+        pppoe_sessions = [
+            {
+                'username': r.get('name'),
+                'address': r.get('address'),
+                'uptime': r.get('uptime'),
+                'bytes_in': r.get('bytes-in'),
+                'bytes_out': r.get('bytes-out'),
+                'service_type': 'PPPOE',
+            }
+            for r in _pppoe_active(api)
+        ]
+        active_sessions.extend(pppoe_sessions)
+    except LibRouterosError as exc:
+        log.warning('Could not read PPPoE active sessions for heartbeat: %s', exc)
+
+    user_usage = [
+        {'username': row['username'], 'bytes_in': row['bytes_in'], 'bytes_out': row['bytes_out']}
+        for row in active_sessions
+        if row.get('service_type') == 'PPPOE'
+        and row.get('username') is not None
+        and row.get('bytes_in') is not None
+        and row.get('bytes_out') is not None
+    ]
     if USAGE_INTERVAL > 0 and time.monotonic() - _last_usage_read >= USAGE_INTERVAL:
         try:
             host_usage = read_host_usage(api)
@@ -272,6 +370,8 @@ def send_heartbeat(api):
             log.warning('Could not read hotspot host counters (FUP): %s', exc)
 
     payload = {'active_users': active_users, 'active_sessions': active_sessions}
+    if user_usage:
+        payload['user_usage'] = user_usage
     if host_usage is not None:
         payload['host_usage'] = host_usage
 

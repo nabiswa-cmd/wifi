@@ -128,6 +128,26 @@ class UsageRecordingTests(FUPBase):
         up, down = fup.subscription_usage(self.sub)
         self.assertEqual(down, 15 * MB)
 
+    def test_usage_sample_is_attributed_only_to_its_reporting_router(self):
+        other_router = MikroTikRouter.objects.create(
+            name='Other router', host='192.168.88.2', username='u', password='p',
+        )
+        other_session = InternetSession.objects.create(
+            customer=self.cust, subscription=self.sub, router=other_router,
+            mac_address=MAC, mikrotik_username=MAC, login_time=timezone.now(),
+        )
+
+        updated = fup.record_usage_samples(
+            [{'mac_address': MAC, 'bytes_in': 100, 'bytes_out': 500}],
+            router=self.router,
+        )
+
+        self.assertEqual(updated, 1)
+        self.session.refresh_from_db()
+        other_session.refresh_from_db()
+        self.assertIsNotNone(self.session.last_usage_at)
+        self.assertIsNone(other_session.last_usage_at)
+
 
 class ThresholdAlertTests(FUPBase):
     def setUp(self):
