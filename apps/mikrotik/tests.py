@@ -314,6 +314,82 @@ class RouterSetupPageTests(TestCase):
         self.assertIn('/interface wireguard add', response.context['setup_script'])
         self.assertFalse(response.context['agent_token'])
 
+    def test_hotspot_login_download_uses_this_tenants_portal(self):
+        router = MikroTikRouter.objects.create(
+            tenant=self.tenant, name='Portal router', host='',
+        )
+        MikroTikSetup.objects.create(
+            router=router,
+            access_backend=MikroTikSetup.AccessBackend.RADIUS,
+            service_mode=MikroTikSetup.ServiceMode.HOTSPOT,
+            wan_interface='ether1',
+            lan_interface='ether2',
+        )
+
+        response = self.client.get(
+            reverse('core:download_router_hotspot_login', args=[router.pk]),
+            secure=True,
+            **self.host,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Content-Disposition'], 'attachment; filename="login.html"')
+        page = response.content.decode()
+        self.assertIn('https://wizard.example.test/', page)
+        self.assertIn('name="mac" value="$(mac)"', page)
+        self.assertIn('name="link" value="$(link-login-only)"', page)
+
+    def test_hotspot_login_download_cannot_cross_tenant_boundary(self):
+        other_tenant = Tenant.objects.create(
+            name='Other Wizard Tenant', slug='other-wizard-tenant',
+            primary_domain='other-wizard.example.test',
+        )
+        router = MikroTikRouter.objects.create(
+            tenant=other_tenant, name='Other portal router', host='',
+        )
+        MikroTikSetup.objects.create(
+            router=router,
+            access_backend=MikroTikSetup.AccessBackend.RADIUS,
+            service_mode=MikroTikSetup.ServiceMode.HOTSPOT,
+            wan_interface='ether1',
+            lan_interface='ether2',
+        )
+
+        response = self.client.get(
+            reverse('core:download_router_hotspot_login', args=[router.pk]),
+            **self.host,
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_customer_portal_shows_only_current_tenant_packages(self):
+        InternetPackage.objects.create(
+            tenant=self.tenant,
+            name='Wizard tenant Wi-Fi',
+            price=10,
+            duration=1,
+        )
+        other_tenant = Tenant.objects.create(
+            name='Other Wizard Tenant', slug='other-wizard-tenant',
+            primary_domain='other-wizard.example.test',
+        )
+        InternetPackage.objects.create(
+            tenant=other_tenant,
+            name='Other tenant Wi-Fi',
+            price=20,
+            duration=1,
+        )
+
+        response = self.client.get(
+            '/?mac=AA%3ABB%3ACC%3ADD%3AEE%3A01&link=https%3A%2F%2Frouter.example%2Flogin',
+            **self.host,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Wizard tenant Wi-Fi')
+        self.assertNotContains(response, 'Other tenant Wi-Fi')
+        self.assertEqual(response.context['hotspot_mac'], 'AA:BB:CC:DD:EE:01')
+
     def test_api_port_out_of_range_is_rejected(self):
         data = self._form_data()
         data['api_port'] = '65536'

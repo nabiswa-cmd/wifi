@@ -4,6 +4,7 @@
 <div class="card">
   <h2>Set up your MikroTik router</h2>
   <p><strong>Central RADIUS is the recommended setup.</strong> It connects the router directly to LOGIC ISP through a private VPN. No PC agent is installed. The legacy on-site agent is only an optional fallback for older deployments.</p>
+  <p><strong>You do not need access to a <code>.env</code> file.</strong> Use this page to configure each of your routers. The platform operator configures shared VPS connectivity once; each router's private VPN identity is generated and stored separately.</p>
   <ol>
     <li>Have the VPS administrator configure the private VPN and FreeRADIUS first. The app cannot install or configure these VPS services.</li>
     <li>Connect with Winbox, open <strong>New Terminal</strong>, run <code>/interface print</code> to identify the actual WAN and LAN interfaces, and back up with <code>/export file=before-logic-setup</code>.</li>

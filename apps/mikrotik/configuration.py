@@ -285,7 +285,7 @@ def generate_hotspot_login_page(portal_url):
         '<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         '<title>Opening Wi-Fi packages</title></head>\n'
         '<body>\n'
-        '<p>Opening your internet provider\\'s Wi-Fi packages...</p>\n'
+        "<p>Opening your internet provider's Wi-Fi packages...</p>\n"
         f'<form id="portal" action="{action}" method="get">\n'
         '<input type="hidden" name="mac" value="$(mac)">\n'
         '<input type="hidden" name="link" value="$(link-login-only)">\n'
