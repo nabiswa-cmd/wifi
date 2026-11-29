@@ -27,6 +27,10 @@ Nginx `server_name`, and updates to Django `ALLOWED_HOSTS` and
 `CSRF_TRUSTED_ORIGINS`. Do not advertise custom-domain onboarding until that
 operator-managed workflow is configured and tested.
 
+Self-service Spaceship DNS verification and TLS provisioning are not
+implemented yet. Do not enter a DNS API token into the application until the
+provider integration is available and reviewed.
+
 ## 2. Install services and create the database
 
 Install Python, PostgreSQL, Nginx, and the PostgreSQL build dependencies:
@@ -87,7 +91,6 @@ MIKROTIK_VPN_ENDPOINT=vpn.example.com
 MIKROTIK_VPN_SUBNET=10.77.0.0/16
 MIKROTIK_WIREGUARD_PUBLIC_KEY=base64-server-wireguard-public-key
 MIKROTIK_WIREGUARD_PORT=51820
-MIKROTIK_V6_IPSEC_SECRET=generate-a-separate-long-random-secret
 DJANGO_DEBUG=False
 PLATFORM_BASE_DOMAIN=example.com
 PLATFORM_DEFAULT_TENANT_SLUG=logic-isp
@@ -144,10 +147,9 @@ automated B2C payouts are not enabled.
 ### Agent-free central RADIUS on Ubuntu (RouterOS 7 recommended)
 
 The app does not install or manage the VPS VPN or FreeRADIUS services. Complete
-these steps before selecting **Central RADIUS** in a tenant portal. They cover
-the recommended RouterOS 7 WireGuard path. RouterOS 6 uses L2TP/IPsec and needs
-a separately configured L2TP server; do not select RouterOS 6 until that
-server is installed and tested.
+These steps before selecting **Central RADIUS** in a tenant portal. They cover
+the RouterOS 7 WireGuard path. RouterOS 6 uses the on-site agent, which
+connects locally and does not require a separate L2TP/IPsec server.
 
 #### 1. DNS, packages, and firewall
 
@@ -155,7 +157,7 @@ Create a DNS `A` record such as `vpn.example.com` pointing to the VPS public
 IPv4 address. Use that hostname for `MIKROTIK_VPN_ENDPOINT`; it must resolve
 from the router and contain no URL scheme or port. In the VPS provider's
 firewall, allow inbound TCP 22 (or your actual SSH port), TCP 80/443, and UDP
-51820. Do not open UDP 1812/1813 to the public internet.
+51820. Do not open UDP 1700/1812/1813 to the public internet.
 
 Install the VPN and RADIUS packages:
 
@@ -182,6 +184,12 @@ sudo ufw status verbose
 If SSH does not use port 22, replace `OpenSSH` with a rule for your actual
 SSH port and trusted source IP before running `ufw enable`. Apply matching
 rules in the VPS provider firewall.
+
+RouterOS 7 setup previews enable `/radius incoming` on UDP 1700 and add a
+router firewall rule restricted to the private RADIUS server address. The
+application sends Disconnect-Requests through the WireGuard tunnel; never
+expose UDP 1700 publicly. Packet-level tests pass, but verify Disconnect-ACK
+behavior on a RouterOS CHR before using early disconnects with customers.
 
 #### 2. Create the WireGuard server
 

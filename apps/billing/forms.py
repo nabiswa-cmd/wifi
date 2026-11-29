@@ -3,8 +3,14 @@ from django.core.exceptions import ValidationError
 
 from apps.tenants.models import Tenant, TenantPayoutProfile
 
-from .models import TenantSettlement
+from .models import PaymentRefund, TenantSettlement
 from .settlements import tenant_settlement_summary
+
+
+class PaymentRefundAdminForm(forms.ModelForm):
+    class Meta:
+        model = PaymentRefund
+        fields = ('payment', 'amount', 'reversal_reference', 'reason')
 
 
 class TenantSettlementAdminForm(forms.ModelForm):

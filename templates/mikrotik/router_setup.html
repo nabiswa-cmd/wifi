@@ -3,18 +3,18 @@
 {% block admin_content %}
 <div class="card">
   <h2>Set up your MikroTik router</h2>
-  <p><strong>Central RADIUS is the recommended setup.</strong> It connects the router directly to LOGIC ISP through a private VPN. No PC agent is installed. The legacy on-site agent is only an optional fallback for older deployments.</p>
+  <p><strong>Central RADIUS is the recommended RouterOS 7 setup.</strong> RouterOS 6 uses the on-site agent so it does not require a separate L2TP/IPsec server.</p>
   <p><strong>You do not need access to a <code>.env</code> file.</strong> Use this page to configure each of your routers. The platform operator configures shared VPS connectivity once; each router's private VPN identity is generated and stored separately.</p>
   <ol>
     <li>Have the VPS administrator configure the private VPN and FreeRADIUS first. The app cannot install or configure these VPS services.</li>
     <li>Connect with Winbox, open <strong>New Terminal</strong>, run <code>/interface print</code> to identify the actual WAN and LAN interfaces, and back up with <code>/export file=before-logic-setup</code>.</li>
-    <li>Choose RouterOS 6 or 7 and Hotspot, PPPoE, or both. {% if setup and setup.access_backend == 'AGENT' %}To move this existing router off the legacy agent, select <strong>Central RADIUS</strong> after the VPS is configured.{% else %}<strong>Central RADIUS</strong> is selected by default; use the legacy agent only if your deployment explicitly requires it.{% endif %}</li>
+    <li>Choose RouterOS 6 or 7 and Hotspot, PPPoE, or both. Choose the on-site agent for RouterOS 6; RouterOS 7 can use central RADIUS or the agent.</li>
     <li>Enter the network details, save, review the generated commands, then paste them into Winbox Terminal. Do not sell access until the VPN/RADIUS connection reports <strong>Connected</strong>.</li>
   </ol>
   {% if setup and setup.access_backend == 'RADIUS' %}
-  <p><strong>Central RADIUS:</strong> RouterOS authenticates Hotspot/PPPoE users through the private VPN. Do not install or run the PC agent. VPS-wide connection values are managed by the platform operator; this router's unique VPN identity and RADIUS secret are generated and stored for this tenant automatically. Existing local RouterOS users can shadow RADIUS accounts and must be reviewed before migration.</p>
+  <p><strong>Central RADIUS:</strong> RouterOS authenticates Hotspot/PPPoE users through the private VPN. RouterOS 7 can also receive authenticated Disconnect-Messages to end an active session early. VPS-wide connection values are managed by the platform operator; this router's unique VPN identity and RADIUS secret are generated and stored for this tenant automatically. Existing local RouterOS users can shadow RADIUS accounts and must be reviewed before migration.</p>
   {% else %}
-  <p><strong>Legacy agent:</strong> The on-site agent connects to the router locally and securely polls the VPS over HTTPS. This mode is available when central RADIUS is not configured.</p>
+  <p><strong>On-site agent:</strong> The agent connects to the router locally and securely polls the VPS over HTTPS. RouterOS 6 uses this mode and does not need a separate L2TP/IPsec server.</p>
   {% endif %}
   {% if routers %}
   <div class="chip-row" aria-label="Configured routers">

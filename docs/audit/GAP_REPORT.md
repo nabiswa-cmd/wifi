@@ -36,11 +36,12 @@ checks are listed below.
 | Tenant records and routing | Present: tenant status, primary domain, currency/timezone, memberships, hostname resolution, and scoped managers exist. At the audited baseline, suspended/closed tenants received a generic 404; Stage 2 now provides a renewal path and neutral customer page for suspension. | `apps/tenants/models.py`, `apps/tenants/middleware.py` |
 | Tenant signup | Email OTP and Google signup/login paths create a trial tenant and an initial Admin membership. At the audited baseline signup did not assign `trial_ends_at`; Stage 2 now starts a one-day trial. | `apps/tenants/views.py`, `apps/tenants/tests.py` |
 | Tenant customer billing | Customer payments, commission snapshots, settlement ledger, encrypted payout/payment settings, and idempotent callback handling exist. This is not platform subscription billing. | `apps/billing/models.py`, `apps/billing/views.py`, `apps/tenants/models.py` |
-| Router onboarding and RADIUS | Router setup models and script generation support RouterOS 6/7, Hotspot/PPPoE, private router identities, RADIUS, WireGuard/L2TP setup, and an optional agent. The platform operator still has to configure VPS services. | `apps/mikrotik/models.py`, `apps/mikrotik/configuration.py`, `deploy/freeradius/` |
+| Router onboarding and RADIUS | RouterOS 7 uses WireGuard and central RADIUS; RouterOS 6 uses the tenant-LAN agent and does not require a separate L2TP/IPsec server. The platform operator still configures VPS services. | `apps/mikrotik/models.py`, `apps/mikrotik/configuration.py`, `deploy/freeradius/` |
 | Tenant admin operations | Existing pages cover customers, packages, payments, subscriptions, routers, vouchers, loyalty, usage, finance, and related workflows. They are tenant-facing, not a separate platform-admin product. | `apps/core/urls.py`, `templates/core/admin_base.html` |
 
 The original feature brief's approximate test count was not confirmed.
-The current full suite discovers 298 tests; see **Validation** below.
+The earlier audit baseline had 298 tests; the current worktree discovers 309.
+See **Validation** below for the latest run.
 
 ## Gap status
 
@@ -150,6 +151,10 @@ Evidence: `apps/core/views.py:137-194`,
   no signal from a stale signal.
 - WireGuard handshake verification, CPU/memory/uptime reporting, a dedicated
   monitoring detail page, and RouterOS CHR validation remain unimplemented.
+- RouterOS 7 setup previews now enable MikroTik Disconnect-Message on its
+  documented UDP 1700 port. The app builds and authenticates a RADIUS
+  Disconnect-Request and invokes it when a subscription is cut off. Packet
+  tests pass; live RouterOS CHR and VPS tunnel validation remain required.
 - One FUP page chooses the latest router heartbeat as a single summary; that
   does not provide per-router health.
 
@@ -209,8 +214,10 @@ deployed VPS.
 - Unknown and rejected callbacks are logged and stored in a read-only audit
   table with only a checkout hash, payload digest, result code, and outcome;
   raw callback bodies are no longer persisted by the callback endpoint.
-  Refund records and a verified/manual refund workflow remain absent. A
-  `REFUNDED` status alone does not prove a provider refund.
+  The platform owner can record a manually verified M-Pesa refund with a
+  unique reversal reference. The record is audited and reverses the original
+  commission split in future tenant settlements; it does not initiate a
+  provider reversal, change customer access, or mark the payment as unverified.
 - Shared-cache rate limits now cover tenant/customer/platform sign-in,
   tenant signup and OTP verification, STK initiation/status/reconnect, voucher
   redemption/status, and loyalty actions. Production uses Redis so limits are
@@ -262,9 +269,9 @@ Evidence: `apps/tenants/managers.py`,
 ## Dependency-ordered implementation plan
 
 Stage 1 decisions are recorded in `STAGE1_DESIGN.md`. G1-G3, the G7 live-usage
-implementation, the G8 portal builder, and hash-only callback auditing are
-implemented in code. G4, G6, the G9 refund workflow, and G10 deployment
-readiness remain partial.
+implementation, the G8 portal builder, hash-only callback auditing, and the
+manual verified refund record workflow are implemented in code. G4, G6, and
+G10 deployment readiness remain partial.
 
 1. **Stage 1 — Design decisions and approval.** Complete; selected decisions
    are recorded in `STAGE1_DESIGN.md`.
@@ -287,7 +294,9 @@ readiness remain partial.
 8. **Stage 8 — G9 payment hardening.** Callback amount/receipt checks,
    STK Query verification, read-only status polling, shared-cache throttling,
    and hash-only unknown/rejected callback auditing are implemented. A
-   verified/manual refund record workflow remains.
+   manual verified refund recording is implemented; automatic M-Pesa reversal
+   and B2C tenant payouts still require Safaricom account access and live
+   sandbox verification.
 9. **Stage 9 — G10 production readiness.** Complete cross-endpoint isolation
    checks, custom-domain onboarding, secret scanning, live monitoring, and
    tested backup/restore; local requirements encoding has been corrected.
@@ -316,26 +325,35 @@ readiness remain partial.
 - Configure the approved platform Daraja account and public HTTPS callback
   host, then exercise the complete STK Push → callback → STK Query path against
   Safaricom sandbox before enabling production billing.
-- Automatic M-Pesa charging is not implemented; tenant admins initiate an STK
-  prompt for each invoice.
+- Automatic M-Pesa charging is not implemented; the approved behavior is
+  tenant-initiated STK checkout for each invoice.
+- Tenant SMS uses a shared Safaricom Bulk SMS account with tenant credits, but
+  the provider API integration and credit pricing/operations are not yet
+  implemented.
+- Spaceship custom-domain DNS verification and automatic TLS provisioning are
+  not implemented. DNS credentials must not be added until that integration
+  is reviewed.
 - Customer callbacks are reconciled asynchronously by the background worker.
   The worker service must remain running for purchases to complete; Daraja
   sandbox credentials and a live transaction are still needed for provider
   validation.
-- Customer refund processing remains Stage 8 work. Shared-cache rate limits
-  are implemented, but production Redis behavior must still be verified on
-  the VPS.
+- Customer refund records are manually entered only after verifying the
+  Safaricom reversal. They preserve customer access by design; automatic
+  reversals are not implemented. Shared-cache rate limits are implemented, but
+  production Redis behavior must still be verified on the VPS.
 
 ## Validation performed
 
 - Full `manage.py test` using an isolated in-memory SQLite test database:
-  **298 tests passed** in 251.204 seconds; Django's system check had no issues.
-  The existing PostgreSQL test database was intentionally not dropped or
-  reused because it already exists in this shared environment.
-- Focused usage/RADIUS/voucher/production regression selection:
-  **20 tests passed**. The platform admin, tenant signup, and loyalty
-  regression selectors also passed after updating tests to the separated
-  platform-admin URL and asynchronous payment-verification flow.
+  the latest full run discovered **308 tests** and ended with **68 failures and
+  22 errors**. Many failures are in existing tenant-routed core, loyalty, and
+  billing/FUP tests receiving 404 responses; for example, FUP fixtures create
+  no tenant although tenant middleware requires a tenant host. These unrelated
+  fixtures/routes were not changed here. This run preceded the final focused
+  refund-allocation test; the current 309-test worktree includes that test.
+  The earlier audit baseline's 298 tests had passed before this latest run.
+- Focused MikroTik CoA, RADIUS, refund, and settlement selection:
+  **53 tests passed**.
 - `manage.py check` passed; `makemigrations --check --dry-run` reported no
   changes; `pip check` found no broken dependencies.
 - Pylance found no issues in the changed Python sources and tests.

@@ -154,6 +154,74 @@ class PaymentCallbackAudit(models.Model):
         ordering = ['-created_at']
 
 
+class PaymentRefund(models.Model):
+    payment = models.ForeignKey(
+        Payment,
+        on_delete=models.PROTECT,
+        related_name='refunds',
+    )
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    tenant_amount_reversed = models.DecimalField(max_digits=10, decimal_places=2)
+    platform_commission_reversed = models.DecimalField(max_digits=10, decimal_places=2)
+    reversal_reference = models.CharField(max_length=64, unique=True)
+    reason = models.CharField(max_length=255)
+    verified_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='verified_payment_refunds',
+    )
+    verified_at = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'billing_paymentrefund'
+        ordering = ['-verified_at']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name='payment_refund_amount_positive',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(tenant_amount_reversed__gte=0)
+                    & models.Q(platform_commission_reversed__gte=0)
+                ),
+                name='payment_refund_splits_nonnegative',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    amount=models.F('tenant_amount_reversed') + models.F('platform_commission_reversed'),
+                ),
+                name='payment_refund_split_matches_amount',
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        if self.amount is None or self.amount <= 0:
+            errors['amount'] = 'Refund amount must be greater than zero.'
+        if self.payment_id and self.payment.status != Payment.Status.SUCCESS:
+            errors['payment'] = 'Only successful customer payments can be refunded.'
+        if not self.reversal_reference or not self.reversal_reference.strip():
+            errors['reversal_reference'] = 'Enter the verified M-Pesa reversal reference.'
+        if not self.reason or not self.reason.strip():
+            errors['reason'] = 'Enter why this refund was issued.'
+        if (
+            self.tenant_amount_reversed is None
+            or self.platform_commission_reversed is None
+            or self.tenant_amount_reversed < 0
+            or self.platform_commission_reversed < 0
+            or self.amount != self.tenant_amount_reversed + self.platform_commission_reversed
+        ):
+            errors['tenant_amount_reversed'] = 'The refund allocation must add up to the gross refund.'
+        if errors:
+            raise ValidationError(errors)
+
+    def __str__(self):
+        return f'Refund {self.amount} for payment {self.payment_id}'
+
+
 class TenantSettlement(TenantOwnedModel):
     class Method(models.TextChoices):
         MPESA = 'MPESA', 'M-Pesa'
@@ -271,6 +339,7 @@ class Subscription(TenantScopedModel):
                     else:
                         service.disable_user(session.mac_address)
                         service.unbypass_mac(session.mac_address)
+                        service.disconnect_user(session.mikrotik_username or session.mac_address)
                 except MikroTikConnectionError as exc:
                     logger.warning(
                         'Could not apply router cleanup for subscription %s, '

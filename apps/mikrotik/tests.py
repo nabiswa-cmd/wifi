@@ -189,6 +189,32 @@ class RouterSetupConfigurationTests(TestCase):
         self.assertFalse(form.is_valid())
         self.assertIn('wan_interface', form.errors)
 
+    def test_routeros6_central_radius_is_rejected(self):
+        data = {
+            'routeros_version': '6',
+            'service_mode': 'HOTSPOT',
+            'access_backend': 'RADIUS',
+            'wan_mode': 'DHCP',
+            'wan_interface': 'ether1',
+            'lan_interface': 'ether2',
+            'bridge_name': 'br-wifi',
+            'lan_address': '10.20.0.1/24',
+            'dhcp_range': '10.20.0.10-10.20.0.254',
+            'dns_servers': '1.1.1.1,8.8.8.8',
+            'hotspot_dns_name': 'wifi.example.net',
+            'pppoe_service_name': 'logic-pppoe',
+            'pppoe_pool_range': '10.30.0.10-10.30.0.254',
+            'pppoe_local_address': '10.30.0.1/24',
+        }
+
+        form = MikroTikSetupForm(data=data)
+
+        self.assertFalse(form.is_valid())
+        self.assertIn(
+            'RouterOS 6 uses the on-site agent',
+            str(form.errors['access_backend']),
+        )
+
     def test_form_rejects_invalid_dhcp_ranges_without_raising(self):
         form = MikroTikSetupForm(data={
             'routeros_version': '7',
@@ -300,8 +326,8 @@ class RouterSetupPageTests(TestCase):
             MikroTikSetup.AccessBackend.RADIUS,
         )
         self.assertFalse(response.context['router_form'].fields['host'].required)
-        self.assertContains(response, 'Central RADIUS is the recommended setup')
-        self.assertContains(response, 'No PC agent is installed')
+        self.assertContains(response, 'Central RADIUS is the recommended RouterOS 7 setup')
+        self.assertContains(response, 'RouterOS 6 uses the on-site agent')
 
     def test_router_create_shows_one_time_token_and_safe_preview(self):
         response = self.client.post(

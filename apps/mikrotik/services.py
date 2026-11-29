@@ -680,17 +680,23 @@ class RadiusBackend(MikroTikBackend):
         return self._sync_hotspot(username)
 
     def disconnect_user(self, username: str):
+        from django.db.models import Q
         from .models import InternetSession
-        active = InternetSession.objects.filter(
+        from .coa import RadiusCoAError, disconnect_session
+
+        active_sessions = InternetSession.objects.filter(
             router=self.router,
-            mikrotik_username=username,
+        ).filter(
+            Q(mikrotik_username=username) | Q(mac_address=username),
+        ).filter(
             radius_session_id__gt='',
             status=InternetSession.Status.ACTIVE,
-        ).exists()
-        if active:
-            raise MikroTikConnectionError(
-                'RADIUS Disconnect-Message is not configured; this active session will end at its Session-Timeout.'
-            )
+        )
+        for session in active_sessions.iterator():
+            try:
+                disconnect_session(self.router, session)
+            except RadiusCoAError as exc:
+                raise MikroTikConnectionError(str(exc)) from exc
 
     def get_active_users(self):
         return self.get_active_sessions()

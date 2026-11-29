@@ -85,6 +85,11 @@ def prepare_radius_identity(router, routeros_version):
 
 
 def _radius_commands(router, setup):
+    if setup.routeros_version == MikroTikSetup.RouterOSVersion.V6:
+        raise ValidationError(
+            'RouterOS 6 central RADIUS requires a separate L2TP/IPsec server. '
+            'Use the on-site agent for RouterOS 6 instead.'
+        )
     required_settings = (
         settings.MIKROTIK_RADIUS_API_TOKEN,
         settings.MIKROTIK_RADIUS_SERVER_IP,
@@ -128,18 +133,6 @@ def _radius_commands(router, setup):
             f'allowed-address={_quote(f"{server_ip}/32")} persistent-keepalive=25',
             f'/ip route add dst-address={_quote(f"{server_ip}/32")} gateway="logicisp-vpn"',
         ]
-    else:
-        if not settings.MIKROTIK_V6_IPSEC_SECRET or not router.radius_vpn_username:
-            raise ValidationError('Configure the RouterOS 6 L2TP/IPsec secret and prepare this router’s VPN credentials.')
-        vpn_commands = [
-            '/interface l2tp-client add name="logicisp-vpn" '
-            f'connect-to={_quote(endpoint)} '
-            f'user={_quote(router.radius_vpn_username)} '
-            f'password={_quote(router.radius_vpn_password)} '
-            f'ipsec-secret={_quote(settings.MIKROTIK_V6_IPSEC_SECRET)} '
-            'use-ipsec=yes add-default-route=no use-peer-dns=no disabled=no',
-            f'/ip route add dst-address={_quote(f"{server_ip}/32")} gateway="logicisp-vpn"',
-        ]
 
     services = []
     if setup.service_mode in (MikroTikSetup.ServiceMode.HOTSPOT, MikroTikSetup.ServiceMode.BOTH):
@@ -153,6 +146,10 @@ def _radius_commands(router, setup):
         f'src-address={_quote(str(router.radius_vpn_address))} '
         f'secret={_quote(router.radius_shared_secret)} '
         'authentication-port=1812 accounting-port=1813 timeout=3s',
+        '/radius incoming set accept=yes port=1700',
+        '/ip firewall filter add chain=input action=accept protocol=udp '
+        f'in-interface="logicisp-vpn" src-address={_quote(str(server_ip))} '
+        'dst-port=1700 place-before=0 comment="LOGIC ISP RADIUS Disconnect-Message"',
     ]
     if 'hotspot' in services:
         radius_commands.append(

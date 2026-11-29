@@ -114,15 +114,16 @@ class MikroTikSetupForm(forms.ModelForm):
                     'Central RADIUS is not ready. Configure the private RADIUS API token, server IP, and VPN endpoint on the VPS.',
                 )
             version = cleaned.get('routeros_version')
-            if version == MikroTikSetup.RouterOSVersion.V7 and not settings.MIKROTIK_WIREGUARD_PUBLIC_KEY:
+            if version == MikroTikSetup.RouterOSVersion.V6:
+                self.add_error(
+                    'access_backend',
+                    'RouterOS 6 uses the on-site agent so no separate L2TP/IPsec server is required. '
+                    'Choose the on-site agent for this router.',
+                )
+            elif version == MikroTikSetup.RouterOSVersion.V7 and not settings.MIKROTIK_WIREGUARD_PUBLIC_KEY:
                 self.add_error(
                     'access_backend',
                     'Configure the WireGuard server public key on the VPS before selecting RouterOS 7 RADIUS.',
-                )
-            if version == MikroTikSetup.RouterOSVersion.V6 and not settings.MIKROTIK_V6_IPSEC_SECRET:
-                self.add_error(
-                    'access_backend',
-                    'Configure the L2TP/IPsec server secret on the VPS before selecting RouterOS 6 RADIUS.',
                 )
         wan = cleaned.get('wan_interface', '').strip()
         lan = cleaned.get('lan_interface', '').strip()

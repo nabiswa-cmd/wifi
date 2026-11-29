@@ -6,13 +6,14 @@ from django.utils.html import format_html
 
 from apps.mikrotik.services import connect_payment_device
 from apps.tenants.models import Tenant, TenantPayoutProfile
-from .forms import TenantSettlementAdminForm
+from .forms import PaymentRefundAdminForm, TenantSettlementAdminForm
 from .models import (
     EarningsAdjustment, EarningsPeriod, Payment, ShareIncreaseRequest, Shareholder,
     PlatformBillingNotice, PlatformInvoice, PlatformPayment, PlatformPlan,
-    PaymentCallbackAudit, ShareholderPayout, Subscription, TenantSettlement,
+    PaymentCallbackAudit, PaymentRefund, ShareholderPayout, Subscription, TenantSettlement,
     TenantSubscription, WithdrawalRequest,
 )
+from .refunds import record_verified_manual_refund
 from .settlements import tenant_settlement_summary
 
 
@@ -69,6 +70,7 @@ class PaymentAdmin(admin.ModelAdmin):
     list_filter = ('status', 'package')
     search_fields = ('phone_number', 'checkout_request_id', 'mpesa_receipt_number', 'customer__full_name')
     readonly_fields = ('checkout_request_id', 'merchant_request_id', 'raw_callback_payload')
+    readonly_fields += ('refunds_summary',)
 
     inlines = [SubscriptionInline]
     actions = ['reconnect_selected']
@@ -84,6 +86,13 @@ class PaymentAdmin(admin.ModelAdmin):
             return format_html('<span style="color:#3fb950">online \u2022 {}</span>', session.mac_address)
         return format_html('<span style="color:#d29922">not connected</span>')
     device_status.short_description = 'Device'
+
+    def refunds_summary(self, obj):
+        return ', '.join(
+            f'{refund.amount} ({refund.reversal_reference})'
+            for refund in obj.refunds.order_by('verified_at')
+        ) or 'No verified refunds'
+    refunds_summary.short_description = 'Verified refunds'
 
     @admin.action(description="Reconnect selected customers' devices (uses saved MAC)")
     def reconnect_selected(self, request, queryset):
@@ -127,6 +136,55 @@ class PaymentCallbackAuditAdmin(admin.ModelAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+
+@admin.register(PaymentRefund)
+class PaymentRefundAdmin(admin.ModelAdmin):
+    form = PaymentRefundAdminForm
+    raw_id_fields = ('payment',)
+    list_display = ('payment', 'amount', 'reversal_reference', 'verified_by', 'verified_at')
+    search_fields = (
+        'payment__mpesa_receipt_number', 'payment__phone_number',
+        'reversal_reference', 'payment__tenant__name',
+    )
+    readonly_fields = (
+        'tenant_amount_reversed', 'platform_commission_reversed',
+        'verified_by', 'verified_at', 'created_at',
+    )
+    fields = (
+        'payment', 'amount', 'reversal_reference', 'reason',
+        'tenant_amount_reversed', 'platform_commission_reversed',
+        'verified_by', 'verified_at', 'created_at',
+    )
+
+    def has_module_permission(self, request):
+        return request.user.is_superuser
+
+    def has_view_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_add_permission(self, request):
+        return request.user.is_superuser
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def save_model(self, request, obj, form, change):
+        if change:
+            return
+        refund = record_verified_manual_refund(
+            payment_id=form.cleaned_data['payment'].pk,
+            amount=form.cleaned_data['amount'],
+            reversal_reference=form.cleaned_data['reversal_reference'],
+            reason=form.cleaned_data['reason'],
+            verified_by=request.user,
+        )
+        obj.pk = refund.pk
+        obj.verified_by = refund.verified_by
+        obj.verified_at = refund.verified_at
 
     def has_delete_permission(self, request, obj=None):
         return False

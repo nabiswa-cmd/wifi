@@ -16,8 +16,14 @@
   <p>
     Successful collections: {{ tenant.currency }} {{ settlement_summary.gross_collected|floatformat:2 }}<br>
     LOGIC ISP commission: {{ tenant.currency }} {{ settlement_summary.platform_commission|floatformat:2 }}<br>
+    Customer refunds: {{ tenant.currency }} {{ settlement_summary.gross_refunds|floatformat:2 }}<br>
+    Your share of refunds: {{ tenant.currency }} {{ settlement_summary.tenant_refund_share|floatformat:2 }}<br>
     Amount settled: {{ tenant.currency }} {{ settlement_summary.settled|floatformat:2 }}<br>
-    Available for settlement: {{ tenant.currency }} {{ settlement_summary.outstanding|floatformat:2 }}
+    {% if settlement_summary.outstanding < 0 %}
+      Refund amount to recover from future collections: {{ tenant.currency }} {{ settlement_summary.amount_to_recover|floatformat:2 }}
+    {% else %}
+      Available for settlement: {{ tenant.currency }} {{ settlement_summary.outstanding|floatformat:2 }}
+    {% endif %}
   </p>
 
   <form method="post">

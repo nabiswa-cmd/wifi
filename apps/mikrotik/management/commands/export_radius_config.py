@@ -28,7 +28,7 @@ def _write_private_file(directory, name, content):
 
 
 class Command(BaseCommand):
-    help = 'Export private WireGuard peers, FreeRADIUS clients, and RouterOS 6 L2TP credentials.'
+    help = 'Export private WireGuard peers and FreeRADIUS clients for RouterOS 7 routers.'
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -52,10 +52,15 @@ class Command(BaseCommand):
         )
         wireguard_peers = []
         radius_clients = []
-        l2tp_secrets = []
         for router in routers:
             if not router.radius_vpn_address or not router.radius_shared_secret:
                 raise CommandError(f'Router {router.name!r} is missing its RADIUS identity; save its setup first.')
+
+            if router.setup.routeros_version == MikroTikSetup.RouterOSVersion.V6:
+                raise CommandError(
+                    f'Router {router.name!r} uses RouterOS 6 with central RADIUS. '
+                    'Switch it to the on-site agent; this deployment does not run an L2TP/IPsec server.'
+                )
 
             shortname = router.radius_nas_identifier.hex
             radius_clients.append(
@@ -75,17 +80,10 @@ class Command(BaseCommand):
                     f'PublicKey = {router.radius_wireguard_public_key}\n'
                     f'AllowedIPs = {router.radius_vpn_address}/32\n'
                 )
-            else:
-                if not router.radius_vpn_username or not router.radius_vpn_password:
-                    raise CommandError(f'Router {router.name!r} is missing its L2TP credentials.')
-                l2tp_secrets.append(
-                    f'{router.radius_vpn_username}\t*\t{router.radius_vpn_password}\t{router.radius_vpn_address}\n'
-                )
 
         try:
             _write_private_file(directory, 'clients.conf', '\n'.join(radius_clients))
             _write_private_file(directory, 'wireguard-peers.conf', '\n'.join(wireguard_peers))
-            _write_private_file(directory, 'l2tp-secrets', ''.join(l2tp_secrets))
         except OSError as exc:
             raise CommandError(f'Could not write RADIUS configuration files: {exc}') from exc
 
