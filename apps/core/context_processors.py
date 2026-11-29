@@ -1,3 +1,5 @@
+from django.conf import settings
+
 from .models import SystemSettings
 from apps.tenants.roles import staff_role_name
 
@@ -5,6 +7,8 @@ from apps.tenants.roles import staff_role_name
 def branding(request):
     """Injects SystemSettings into every template context so business
     name/logo/etc. are never hard-coded (Section 4)."""
+    if getattr(request, 'is_platform_host', False):
+        return {}
     return {'branding': SystemSettings.load()}
 
 
@@ -16,6 +20,8 @@ def feedback_badge(request):
     Cheap count() query, and only ever runs for the staff/shareholder
     accounts that can actually see that link.
     """
+    if getattr(request, 'is_platform_host', False):
+        return {}
     user = getattr(request, 'user', None)
     if not user or not user.is_authenticated:
         return {}
@@ -32,6 +38,8 @@ def admin_action_badges(request):
     of Revenue/Vouchers), so these badges are what tells the Company
     something needs a decision without having to click in first.
     """
+    if getattr(request, 'is_platform_host', False):
+        return {}
     user = getattr(request, 'user', None)
     if not user or not user.is_authenticated:
         return {}
@@ -54,9 +62,28 @@ def admin_action_badges(request):
 
 
 def tenant_shareholder(request):
+    if getattr(request, 'is_platform_host', False):
+        return {}
     user = getattr(request, 'user', None)
     if not user or not user.is_authenticated:
         return {}
     from apps.billing.models import Shareholder
 
     return {'tenant_shareholder': Shareholder.objects.filter(user=user).first()}
+
+
+def tenant_features(request):
+    if getattr(request, 'is_platform_host', False):
+        return {'tenant_features': {}}
+    tenant = getattr(request, 'tenant', None)
+    if tenant is None:
+        return {
+            'tenant_features': {},
+            'platform_admin_host': settings.PLATFORM_ADMIN_HOST,
+        }
+    from apps.platform.flags import tenant_feature_states
+
+    return {
+        'tenant_features': tenant_feature_states(tenant),
+        'platform_admin_host': settings.PLATFORM_ADMIN_HOST,
+    }

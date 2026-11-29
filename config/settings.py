@@ -17,6 +17,11 @@ SECRET_KEY = config('DJANGO_SECRET_KEY', default='insecure-dev-key-change-me')
 DEBUG = config('DJANGO_DEBUG', default=False, cast=bool)
 PLATFORM_BASE_DOMAIN = config('PLATFORM_BASE_DOMAIN', default='').strip().lower().strip('.')
 PLATFORM_DEFAULT_TENANT_SLUG = config('PLATFORM_DEFAULT_TENANT_SLUG', default='logic-isp')
+PLATFORM_ADMIN_HOST = config(
+    'PLATFORM_ADMIN_HOST',
+    default=f'admin.{PLATFORM_BASE_DOMAIN}' if PLATFORM_BASE_DOMAIN else '',
+).strip().lower().strip('.')
+PLATFORM_TOTP_ENCRYPTION_KEY = config('PLATFORM_TOTP_ENCRYPTION_KEY', default=SECRET_KEY)
 
 default_hosts = ['localhost', '127.0.0.1', 'testserver']
 default_csrf_origins = []
@@ -34,6 +39,8 @@ CSRF_TRUSTED_ORIGINS = config(
 )
 
 INSTALLED_APPS = [
+    'daphne',
+    'channels',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -46,6 +53,7 @@ INSTALLED_APPS = [
 
     # Project apps
     'apps.core',
+    'apps.platform',
     'apps.tenants',
     'apps.accounts',
     'apps.customers',
@@ -66,6 +74,7 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'apps.platform.middleware.PlatformHostMiddleware',
     'apps.tenants.middleware.TenantResolutionMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'apps.core.middleware.IdleSessionTimeoutMiddleware',
@@ -95,12 +104,42 @@ TEMPLATES = [
                 'apps.core.context_processors.feedback_badge',
                 'apps.core.context_processors.admin_action_badges',
                 'apps.core.context_processors.tenant_shareholder',
+                'apps.core.context_processors.tenant_features',
             ],
         },
     },
 ]
 
 WSGI_APPLICATION = 'config.wsgi.application'
+ASGI_APPLICATION = 'config.asgi.application'
+
+REDIS_URL = config('REDIS_URL', default='')
+if REDIS_URL:
+    CHANNEL_LAYERS = {
+        'default': {
+            'BACKEND': 'channels_redis.core.RedisChannelLayer',
+            'CONFIG': {'hosts': [REDIS_URL]},
+        },
+    }
+else:
+    CHANNEL_LAYERS = {
+        'default': {'BACKEND': 'channels.layers.InMemoryChannelLayer'},
+    }
+if REDIS_URL:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': REDIS_URL,
+            'KEY_PREFIX': 'logicisp:cache',
+        },
+    }
+else:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+            'LOCATION': 'logicisp-local',
+        },
+    }
 
 # PostgreSQL is selected by DATABASE_URL in deployment; SQLite remains a
 # convenient local-development fallback.
@@ -148,6 +187,7 @@ REST_FRAMEWORK = {
         'rest_framework.authentication.TokenAuthentication',
     ],
     'DEFAULT_PERMISSION_CLASSES': [
+        'apps.platform.permissions.FeatureFlagPermission',
         'rest_framework.permissions.IsAuthenticated',
     ],
     'DEFAULT_THROTTLE_CLASSES': [
@@ -255,5 +295,39 @@ CSRF_COOKIE_SECURE = not DEBUG
 # Nginx terminates HTTPS and forwards this header to the local Gunicorn app.
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 SECURE_SSL_REDIRECT = config('SECURE_SSL_REDIRECT', default=not DEBUG, cast=bool)
+SECURE_HSTS_SECONDS = config(
+    'SECURE_HSTS_SECONDS',
+    default=0 if DEBUG else 31_536_000,
+    cast=int,
+)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = config(
+    'SECURE_HSTS_INCLUDE_SUBDOMAINS',
+    default=not DEBUG,
+    cast=bool,
+)
+SECURE_HSTS_PRELOAD = config('SECURE_HSTS_PRELOAD', default=False, cast=bool)
 SECURE_BROWSER_XSS_FILTER = True
+SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = 'DENY'
+
+if not DEBUG:
+    from config.security import validate_production_settings
+
+    validate_production_settings({
+        'DEBUG': DEBUG,
+        'SECRET_KEY': SECRET_KEY,
+        'DATABASE_URL': DATABASE_URL,
+        'ALLOWED_HOSTS': ALLOWED_HOSTS,
+        'CSRF_TRUSTED_ORIGINS': CSRF_TRUSTED_ORIGINS,
+        'DARAJA_CREDENTIALS_KEY': DARAJA_CREDENTIALS_KEY,
+        'MIKROTIK_CREDENTIALS_KEY': MIKROTIK_CREDENTIALS_KEY,
+        'PLATFORM_TOTP_ENCRYPTION_KEY': PLATFORM_TOTP_ENCRYPTION_KEY,
+        'PLATFORM_BASE_DOMAIN': PLATFORM_BASE_DOMAIN,
+        'PLATFORM_ADMIN_HOST': PLATFORM_ADMIN_HOST,
+        'SECURE_SSL_REDIRECT': SECURE_SSL_REDIRECT,
+        'SECURE_HSTS_SECONDS': SECURE_HSTS_SECONDS,
+        'SECURE_HSTS_INCLUDE_SUBDOMAINS': SECURE_HSTS_INCLUDE_SUBDOMAINS,
+        'SESSION_COOKIE_SECURE': SESSION_COOKIE_SECURE,
+        'CSRF_COOKIE_SECURE': CSRF_COOKIE_SECURE,
+        'REDIS_URL': REDIS_URL,
+    })

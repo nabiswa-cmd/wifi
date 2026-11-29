@@ -3,12 +3,34 @@
 {% load static %}
 {% block title %}{{ branding.business_name }} &middot; Get Connected{% endblock %}
 {% block content %}
-<div style="text-align:center; padding:32px 16px 8px;">
+{% if published_portal.primary_color %}
+<style>:root { --color-primary: {{ published_portal.primary_color }}; }</style>
+{% endif %}
+<style>
+  #package.portal-layout-compact { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+  #package.portal-layout-compact .package-card { padding: 16px; }
+</style>
+<div class="portal-layout-{{ published_portal.layout|default:'CLASSIC'|lower }}" style="text-align:center; padding:32px 16px 8px;{% if published_portal.primary_color %} --color-primary: {{ published_portal.primary_color }};{% endif %}">
   <div style="display:flex; align-items:center; justify-content:center; gap:12px;">
-    {% if not branding.logo %}<img src="{% static 'images/logo-mark.png' %}" alt="LOGIC ISP" style="width:56px;height:56px;object-fit:contain;">{% endif %}
+    {% if published_portal.logo_url %}
+      <img src="{{ published_portal.logo_url }}" alt="{{ branding.business_name|default:'LOGIC ISP' }}" style="width:56px;height:56px;object-fit:contain;">
+    {% elif not branding.logo %}<img src="{% static 'images/logo-mark.png' %}" alt="LOGIC ISP" style="width:56px;height:56px;object-fit:contain;">{% endif %}
     <h1 style="font-size:2.7rem; font-weight:800; line-height:1; margin:0;">{{ branding.business_name|default:"LOGIC ISP" }}</h1>
   </div>
-  <p style="color:var(--color-text-muted);">{{ branding.portal_message }}</p>
+  <p style="color:var(--color-text-muted);">{{ published_portal.welcome_message|default:branding.portal_message }}</p>
+  {% if published_portal.payment_instructions %}
+    <p class="portal-payment-instructions">{{ published_portal.payment_instructions|linebreaksbr }}</p>
+  {% endif %}
+  {% if published_portal.terms %}
+    <details class="portal-terms"><summary>Terms of service</summary><p>{{ published_portal.terms|linebreaksbr }}</p></details>
+  {% endif %}
+  {% if published_portal.support_phone or published_portal.support_email or published_portal.support_info %}
+    <div class="portal-support">
+      {% if published_portal.support_phone %}<a href="tel:{{ published_portal.support_phone }}">{{ published_portal.support_phone }}</a>{% endif %}
+      {% if published_portal.support_email %}<a href="mailto:{{ published_portal.support_email }}">{{ published_portal.support_email }}</a>{% endif %}
+      {% if published_portal.support_info %}<p>{{ published_portal.support_info|linebreaksbr }}</p>{% endif %}
+    </div>
+  {% endif %}
   <p style="font-size:.85rem;">
     Already paid, or have a voucher?
     <a href="#reconnect" class="badge" style="background:var(--color-primary); color:#fff; font-weight:600; padding:6px 14px; border-radius:4px; text-decoration:none; display:inline-block; margin-left:4px;">
@@ -25,7 +47,7 @@
 </div>
 
 {% csrf_token %}
-<div class="grid" id="package">
+<div class="grid portal-layout-{{ published_portal.layout|default:'CLASSIC'|lower }}" id="package">
   {% for package in packages %}
   <div class="card package-card">
     {% if package.is_featured %}
@@ -219,6 +241,7 @@
   </div>
 </section>
 
+{% if tenant_features.SHAREHOLDERS %}
 <section id="shareholder-login" class="card" style="max-width:420px;margin:24px auto 48px;">
   <h2 style="margin-top:0; font-family:'Tangerine',cursive; font-size:2.2rem; font-weight:400;">Admin Login</h2>
 
@@ -234,6 +257,7 @@
     <span id="shareholder-login-status-text" style="font-size:.9rem;"></span>
   </div>
 </section>
+{% endif %}
 
 
 {% if loyalty_enabled %}

@@ -1,12 +1,13 @@
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.customers.models import Customer
 from apps.packages.models import InternetPackage
+from apps.platform.test_utils import login_as_platform_owner
 from apps.tenants.context import tenant_context
 from apps.tenants.models import Tenant, TenantPayoutProfile
 
@@ -131,6 +132,7 @@ class TenantSettlementTests(TestCase):
         self.assertEqual(summary['gross_collected'], Decimal('0.00'))
         self.assertEqual(summary['outstanding'], Decimal('0.00'))
 
+    @override_settings(ROOT_URLCONF='config.platform_urls', PLATFORM_ADMIN_HOST='testserver')
     def test_platform_admin_records_manual_settlement_and_destination_snapshot(self):
         payment = self._payment()
         payment.mark_success('SETTLE005', timezone.now(), {})
@@ -144,7 +146,7 @@ class TenantSettlementTests(TestCase):
             password='test-password',
             email='settlement-admin@example.test',
         )
-        self.client.force_login(platform_admin)
+        login_as_platform_owner(self.client, platform_admin)
 
         response = self.client.post(
             reverse('admin:billing_tenantsettlement_add'),

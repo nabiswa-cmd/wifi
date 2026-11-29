@@ -5,7 +5,7 @@ from unittest import mock
 
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -16,6 +16,7 @@ from apps.customers.models import Customer
 from apps.loyalty import services
 from apps.loyalty.models import LoyaltyConfig, LoyaltyReward, PointsLedger
 from apps.packages.models import InternetPackage
+from apps.platform.test_utils import login_as_platform_owner
 from apps.vouchers.models import Voucher
 
 PHONE = '254712345678'
@@ -100,7 +101,8 @@ class CallbackIntegrationTests(Base):
     def callback(self, checkout='ws_CO_1', result=0, receipt='SFH3JT6LKQ'):
         body = {'Body': {'stkCallback': {
             'CheckoutRequestID': checkout, 'ResultCode': result,
-            'CallbackMetadata': {'Item': [{'Name': 'MpesaReceiptNumber', 'Value': receipt},
+            'CallbackMetadata': {'Item': [{'Name': 'Amount', 'Value': 100},
+                                          {'Name': 'MpesaReceiptNumber', 'Value': receipt},
                                           {'Name': 'TransactionDate', 'Value': 20261010120000}]},
         }}}
         return self.client.post('/api/mpesa/callback/', data=json.dumps(body), content_type='application/json')
@@ -109,11 +111,23 @@ class CallbackIntegrationTests(Base):
         return Payment.objects.create(customer=self.cust, package=self.day, phone_number=PHONE, amount=Decimal(amount),
                                       checkout_request_id='ws_CO_1', status=Payment.Status.PENDING)
 
-    def test_real_callback_earns_points_once_even_if_safaricom_repeats_it(self):
-        self.pending(100)
-        self.callback(); self.callback(); self.callback()
+    @mock.patch(
+        'apps.billing.payment_services.mpesa.stk_query',
+        return_value={
+            'ResponseCode': '0',
+            'ResultCode': '0',
+            'CheckoutRequestID': 'ws_CO_1',
+        },
+    )
+    def test_real_callback_earns_points_once_even_if_safaricom_repeats_it(self, stk_query):
+        payment = self.pending(100)
+        self.callback()
+        from apps.billing.payment_services import process_customer_payment
+        process_customer_payment(payment.pk)
+        self.callback(); self.callback()
         self.assertEqual(services.balance(self.cust), 10)
         self.assertEqual(Subscription.objects.filter(customer=self.cust).count(), 1)
+        stk_query.assert_called_once_with('ws_CO_1')
 
     def test_failed_payment_earns_nothing(self):
         self.pending(100)
@@ -122,8 +136,20 @@ class CallbackIntegrationTests(Base):
 
     def test_a_loyalty_bug_can_never_break_a_real_payment(self):
         p = self.pending(100)
-        with mock.patch('apps.loyalty.services.award_for_payment', side_effect=RuntimeError('boom')):
+        with (
+            mock.patch(
+                'apps.billing.payment_services.mpesa.stk_query',
+                return_value={
+                    'ResponseCode': '0',
+                    'ResultCode': '0',
+                    'CheckoutRequestID': 'ws_CO_1',
+                },
+            ),
+            mock.patch('apps.loyalty.services.award_for_payment', side_effect=RuntimeError('boom')),
+        ):
             resp = self.callback()
+            from apps.billing.payment_services import process_customer_payment
+            process_customer_payment(p.pk)
         self.assertEqual(resp.status_code, 200)
         p.refresh_from_db()
         self.assertEqual(p.status, Payment.Status.SUCCESS)
@@ -536,14 +562,15 @@ class PastPurchaseTests(Base):
         call_command('backfill_loyalty_points', stdout=out)
         self.assertIn('Credited 10 points to 1 customer', out.getvalue())
 
+    @override_settings(ROOT_URLCONF='config.platform_urls', PLATFORM_ADMIN_HOST='testserver')
     def test_admin_action_credits_everyone(self):
         user = User.objects.create_superuser(username='root', password='pw12345!', email='r@example.com')
         self.old_payment(20, amount=100)
         self.turn_on()
-        self.client.force_login(user)
+        login_as_platform_owner(self.client, user)
         resp = self.client.post('/django-admin/loyalty/loyaltyconfig/', {
             'action': 'credit_past_purchases_now', '_selected_action': [self.config.pk],
-        }, follow=True)
+        }, follow=True, HTTP_HOST='testserver')
         self.assertContains(resp, 'Credited 10 points to 1 customer')
         self.assertEqual(services.balance(self.cust), 10)
 

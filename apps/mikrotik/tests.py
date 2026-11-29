@@ -113,6 +113,34 @@ class RouterAgentIsolationTests(TestCase):
         self.assertEqual(self.router_a.cached_active_users, [{'name': 'guest'}])
         self.assertEqual(self.router_b.cached_active_users, [])
 
+    def test_router_status_api_is_tenant_scoped_and_excludes_credentials(self):
+        role = Role.objects.get(name=Role.RoleName.SUPER_ADMIN)
+        user = User.objects.create_user(
+            username='router-status-admin',
+            password='strong-test-password',
+            is_staff_account=True,
+        )
+        StaffProfile.objects.create(user=user, role=role)
+        TenantMembership.objects.create(tenant=self.tenant_a, user=user, role=role)
+        self.router_a.last_checked_at = timezone.now()
+        self.router_a.cached_active_users = [{'name': 'guest'}]
+        self.router_a.cached_active_sessions = [{'id': 'session-1'}]
+        self.router_a.save(update_fields=[
+            'last_checked_at', 'cached_active_users', 'cached_active_sessions',
+        ])
+        self.client.force_login(user)
+
+        response = self.client.get('/api/mikrotik/routers/', HTTP_HOST=self.tenant_a.primary_domain)
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        routers = payload['results'] if isinstance(payload, dict) else payload
+        self.assertEqual([item['id'] for item in routers], [self.router_a.pk])
+        self.assertEqual(routers[0]['health']['status'], 'ONLINE')
+        self.assertEqual(routers[0]['health']['active_users'], 1)
+        self.assertEqual(routers[0]['health']['active_sessions'], 1)
+        self.assertNotIn('password', routers[0])
+
 
 class RouterSetupConfigurationTests(TestCase):
     def setUp(self):

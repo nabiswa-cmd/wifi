@@ -57,7 +57,7 @@ For wildcard tenant testing, add the following line to your hosts file
 `C:\Windows\System32\drivers\etc\hosts`; macOS/Linux: edit `/etc/hosts`):
 
 ```text
-127.0.0.1 logicisp.test new-isp.logicisp.test
+127.0.0.1 logicisp.test admin.logicisp.test new-isp.logicisp.test
 ```
 
 Add a hosts entry for each tenant slug you create. Then run:
@@ -69,11 +69,21 @@ python manage.py loaddata apps/packages/fixtures/initial_packages.json
 python manage.py runserver
 ```
 
-Visit `http://logicisp.test:8000/django-admin/`; add the owner under
-**Accounts > Users**, then add a tenant under **Tenants > Tenants** and assign
-that user an active Admin or Super Admin membership. Test the tenant at
+Provision the Django superuser for platform access, then sign in on the
+separate platform host:
+
+```bash
+python manage.py provision_platform_staff <superuser-username>
+```
+
+Visit `http://admin.logicisp.test:8000/login/`, enroll an authenticator app
+with the setup key, and verify a six-digit code. The built-in admin is then at
+`http://admin.logicisp.test:8000/django-admin/`. Add tenants under
+**Tenants > Tenants** and assign each tenant an active Admin or Super Admin
+membership. Test the tenant at
 `http://new-isp.logicisp.test:8000/`. If using a custom `.env`, set
 `PLATFORM_BASE_DOMAIN=logicisp.test`, `PLATFORM_DEFAULT_TENANT_SLUG=logic-isp`,
+`PLATFORM_ADMIN_HOST=admin.logicisp.test`,
 `DJANGO_DEBUG=True`, and `SECURE_SSL_REDIRECT=False`.
 
 ## VPS deployment

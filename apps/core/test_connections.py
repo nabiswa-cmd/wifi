@@ -6,7 +6,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import Role, StaffProfile, User
-from apps.billing.models import Payment, Subscription
+from apps.billing.models import Payment, PlatformPlan, Subscription, TenantSubscription
 from apps.core import connections as conn
 from apps.core.models import AuditLog, SystemSettings
 from apps.customers.models import Customer
@@ -70,6 +70,35 @@ class BadgeAndFilterTests(Base):
         self.assertEqual(resp.context['unconnected_paid'], 1)
         self.assertContains(resp, 'filter=unconnected')
         self.assertContains(resp, 'bi-wifi-off')
+        self.assertContains(resp, 'aria-label="Primary navigation"')
+        self.assertContains(resp, 'Customers &amp; billing')
+        self.assertContains(resp, 'prefers-reduced-motion: reduce')
+
+    def test_dashboard_shows_router_health_recent_activity_and_trial_countdown(self):
+        subscription = self.paid('Nina', '254700000001', minutes_ago=0)
+        self.router.last_checked_at = timezone.now()
+        self.router.save(update_fields=['last_checked_at'])
+        trial_plan = PlatformPlan.objects.get(is_trial=True)
+        TenantSubscription.objects.update_or_create(
+            tenant=self.router.tenant,
+            defaults={
+                'plan': trial_plan,
+                'status': TenantSubscription.Status.TRIAL,
+                'current_period_start': timezone.now(),
+                'current_period_end': timezone.now() + dt.timedelta(hours=12),
+            },
+        )
+        self.client.force_login(self.admin)
+
+        response = self.client.get(reverse('core:dashboard'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['routers_online'], 1)
+        self.assertEqual(response.context['routers_total'], 1)
+        self.assertEqual(response.context['recent_payments'][0].pk, subscription.payment_id)
+        self.assertGreater(response.context['trial_hours_remaining'], 0)
+        self.assertContains(response, 'Recent customers')
+        self.assertContains(response, 'Router health')
 
     def test_shareholder_sees_list_but_no_buttons(self):
         sub = self.paid('Nina', '254700000001')

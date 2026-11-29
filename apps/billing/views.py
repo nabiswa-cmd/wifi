@@ -3,16 +3,17 @@ Customer-facing purchase flow (Section 9/10/11) and the Daraja callback
 (Section 10/32).
 
 `initiate_purchase` creates a PENDING Payment, then actually calls Daraja
-via `_trigger_stk_push`. It does NOT activate anything itself  only
-`mpesa_callback`, triggered by Safaricom's server hitting our callback URL
-after the customer enters their PIN, may mark a payment successful and
-activate a subscription (Section 10's hard rule).
+via `_trigger_stk_push`. Only the background verifier may activate a payment,
+after checking the callback against Daraja's STK Query response.
 """
 import datetime
+import hashlib
 import json
 import logging
+import re
+from decimal import Decimal, InvalidOperation
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.conf import settings
 from django.http import JsonResponse
 from django.shortcuts import render, redirect, get_object_or_404
@@ -25,10 +26,11 @@ from django.urls import reverse
 
 from apps.customers.models import Customer
 from apps.packages.models import InternetPackage
+from apps.core.rate_limits import is_rate_limited, rate_limited_json
 from apps.mikrotik.services import RadiusBackend, connect_payment_device, get_mikrotik_service
 from apps.mikrotik.models import InternetSession, MikroTikJob
 from apps.mikrotik.credentials import pppoe_credentials, token_matches
-from .models import Payment, Subscription
+from .models import Payment, PaymentCallbackAudit, Subscription
 from .utils import normalize_phone_number, extract_mpesa_code
 from . import mpesa
 
@@ -66,6 +68,8 @@ def _is_ajax(request):
 
 @require_POST
 def initiate_purchase(request, package_id):
+    if is_rate_limited(request, 'stk-ip', 120, 3600):
+        return rate_limited_json('Too many payment attempts. Try again later.', 3600)
     package = get_object_or_404(InternetPackage, pk=package_id, is_active=True)
     raw_phone = request.POST.get('phone_number', '').strip()
     ajax = _is_ajax(request)
@@ -83,8 +87,12 @@ def initiate_purchase(request, package_id):
             'packages': InternetPackage.objects.filter(is_active=True).order_by('display_order'),
             'error': error,
         })
+    if is_rate_limited(request, 'stk-phone', 5, 600, subject=phone_number):
+        return rate_limited_json('Too many payment attempts for this number. Try again later.', 600)
 
     full_name = request.POST.get('full_name', '').strip() or phone_number
+    raw_mac = request.POST.get('mac', '').strip().upper().replace('-', ':')
+    mac_address = raw_mac if re.fullmatch(r'([0-9A-F]{2}:){5}[0-9A-F]{2}', raw_mac) else ''
 
     customer, _ = Customer.objects.get_or_create(
         phone_number=phone_number,
@@ -93,7 +101,7 @@ def initiate_purchase(request, package_id):
 
     payment = Payment.objects.create(
         customer=customer, package=package, phone_number=phone_number, amount=package.price,
-        status=Payment.Status.PENDING,
+        mac_address=mac_address, status=Payment.Status.PENDING,
     )
     profile = getattr(package, 'mikrotik_profile', None)
     access_token = None
@@ -131,18 +139,9 @@ def payment_waiting(request, payment_id):
 
 
 def payment_status(request, payment_id):
-    """Polled by the modal's JS (Section 10  status is always read from
-    the backend record, never assumed client-side).
-
-    Once a payment is SUCCESS, this is also the trigger point for
-    actually creating the hotspot user and handing the browser back the
-    router's login URL + generated credentials, so the JS can auto-submit
-    them and the customer is online within seconds of paying  no second
-    manual login screen. Guarded by `already_connected` so a client that
-    keeps polling after success (defensive, shouldn't normally happen
-    since the JS stops once it sees SUCCESS) doesn't re-enqueue the
-    MikroTik job on every poll.
-    """
+    """Return payment and connection state without changing router state."""
+    if is_rate_limited(request, 'payment-status', 90, 60, subject=str(payment_id)):
+        return rate_limited_json('Too many status requests. Try again shortly.', 60)
     payment = get_object_or_404(Payment, pk=payment_id)
     profile = getattr(payment.package, 'mikrotik_profile', None)
     is_pppoe = bool(profile and profile.service_type == profile.ServiceType.PPPOE)
@@ -174,15 +173,6 @@ def payment_status(request, payment_id):
         ).order_by('-expiry_time').first()
         if subscription:
             if is_pppoe:
-                warning = connect_payment_device(request, payment)
-                if warning:
-                    response.update({
-                        'access_type': 'PPPOE',
-                        'credentials_ready': False,
-                        'connected': False,
-                        'warning': warning,
-                    })
-                    return JsonResponse(response)
                 username, password = pppoe_credentials(subscription)
                 router = profile.router
                 if isinstance(get_mikrotik_service(router), RadiusBackend):
@@ -221,7 +211,7 @@ def payment_status(request, payment_id):
                     response['warning'] = latest_job.result_detail or 'The router could not create the PPPoE account.'
                 return JsonResponse(response)
 
-            mac_address = (request.GET.get('mac') or payment.mac_address).upper().replace('-', ':')
+            mac_address = payment.mac_address.upper().replace('-', ':')
             mikrotik_profile = getattr(subscription.package, 'mikrotik_profile', None)
             router = (
                 mikrotik_profile.router
@@ -265,15 +255,6 @@ def payment_status(request, payment_id):
                 ).exists()
 
             connected = _actually_online()
-            if not connected:
-                # connect_payment_device is safe to call repeatedly  it's
-                # idempotent on both the InternetSession row and the router
-                # binding  so this naturally becomes true within a poll or
-                # two, without ever touching a DIFFERENT payment's device.
-                warning = connect_payment_device(request, payment)
-                if warning:
-                    response['warning'] = warning
-                connected = _actually_online()
             response['connected'] = connected
         elif is_pppoe:
             response['warning'] = 'The payment is confirmed, but its PPPoE subscription is not available yet.'
@@ -285,6 +266,24 @@ def _parse_transaction_date(value):
         return timezone.make_aware(datetime.datetime.strptime(str(value), '%Y%m%d%H%M%S'))
     except (ValueError, TypeError):
         return timezone.now()
+
+
+def _audit_payment_callback(request, checkout_request_id, result_code, outcome, payment=None):
+    checkout_hash = hashlib.sha256(
+        str(checkout_request_id).encode('utf-8'),
+    ).hexdigest()
+    payload_hash = hashlib.sha256(request.body).hexdigest()
+    PaymentCallbackAudit.objects.get_or_create(
+        checkout_request_hash=checkout_hash,
+        payload_sha256=payload_hash,
+        outcome=outcome,
+        defaults={
+            'payment': payment,
+            'result_code': str(result_code)[:32],
+        },
+    )
+
+
 def reconnect_by_code(request):
     """
     Self-service recovery: a customer whose payment succeeded but whose
@@ -312,11 +311,15 @@ def reconnect_by_code(request):
 
     if request.method != 'POST':
         return redirect(back)
+    if is_rate_limited(request, 'payment-reconnect-ip', 120, 600):
+        return rate_limited_json('Too many reconnect attempts. Try again later.', 600)
 
     code = extract_mpesa_code(request.POST.get('code', ''))
     if not code:
         return fail("That doesn't look like an M-Pesa code  paste the code "
                     "(e.g. SFH3JT6LKQ) or the whole confirmation message.")
+    if is_rate_limited(request, 'payment-reconnect-code', 5, 600, subject=code):
+        return rate_limited_json('Too many attempts for this payment code. Try again later.', 600)
 
     payment = (
         Payment.objects
@@ -367,51 +370,128 @@ def reconnect_by_code(request):
 def mpesa_callback(request):
     """
     Safaricom posts here once the customer has responded to the STK
-    prompt (entered PIN, cancelled, or timed out). Idempotent by
-    construction (Section 32): CheckoutRequestID is unique, and an
-    already-SUCCESS payment is a no-op on a repeat callback.
+    prompt. The callback is recorded for asynchronous STK Query verification;
+    it never marks a payment successful or provisions router access itself.
     """
     try:
         body = json.loads(request.body)
     except (json.JSONDecodeError, TypeError):
         return JsonResponse({'ResultCode': 1, 'ResultDesc': 'Invalid payload'}, status=400)
 
-    stk_callback = body.get('Body', {}).get('stkCallback', {})
+    if not isinstance(body, dict) or not isinstance(body.get('Body'), dict):
+        return JsonResponse({'ResultCode': 1, 'ResultDesc': 'Invalid payload'}, status=400)
+    stk_callback = body['Body'].get('stkCallback', {})
+    if not isinstance(stk_callback, dict):
+        return JsonResponse({'ResultCode': 1, 'ResultDesc': 'Invalid callback'}, status=400)
     checkout_request_id = stk_callback.get('CheckoutRequestID')
     result_code = stk_callback.get('ResultCode')
 
-    if not checkout_request_id:
-        return JsonResponse({'ResultCode': 1, 'ResultDesc': 'Missing CheckoutRequestID'}, status=400)
+    if not checkout_request_id or result_code is None:
+        return JsonResponse({'ResultCode': 1, 'ResultDesc': 'Missing callback identifiers'}, status=400)
+
+    callback_items = {}
+    metadata = stk_callback.get('CallbackMetadata', {})
+    if str(result_code) == '0':
+        items = metadata.get('Item', []) if isinstance(metadata, dict) else []
+        if not isinstance(items, list):
+            _audit_payment_callback(
+                request,
+                checkout_request_id,
+                result_code,
+                PaymentCallbackAudit.Outcome.INVALID_METADATA,
+            )
+            return JsonResponse({'ResultCode': 1, 'ResultDesc': 'Invalid callback metadata'}, status=400)
+        callback_items = {
+            item.get('Name'): item.get('Value')
+            for item in items
+            if isinstance(item, dict) and item.get('Name')
+        }
 
     with transaction.atomic():
         try:
-            payment = Payment.objects.select_for_update().get(checkout_request_id=checkout_request_id)
+            payment = Payment._base_manager.select_for_update().get(
+                checkout_request_id=checkout_request_id,
+            )
         except Payment.DoesNotExist:
-            logger.warning('Callback for unknown CheckoutRequestID %s', checkout_request_id)
+            _audit_payment_callback(
+                request,
+                checkout_request_id,
+                result_code,
+                PaymentCallbackAudit.Outcome.UNKNOWN_CHECKOUT,
+            )
+            logger.warning(
+                'Callback for unknown checkout hash %s',
+                hashlib.sha256(str(checkout_request_id).encode('utf-8')).hexdigest(),
+            )
             return JsonResponse({'ResultCode': 0, 'ResultDesc': 'Accepted'})
 
         if payment.status == Payment.Status.SUCCESS:
             return JsonResponse({'ResultCode': 0, 'ResultDesc': 'Already processed'})
 
-        if result_code == 0:
-            items = {
-                i['Name']: i.get('Value')
-                for i in stk_callback.get('CallbackMetadata', {}).get('Item', [])
-            }
-            receipt = items.get('MpesaReceiptNumber', '')
-            transaction_time = _parse_transaction_date(items.get('TransactionDate'))
-            payment.mark_success(receipt=receipt, transaction_time=transaction_time, raw_payload=body)
-            Subscription.activate_from_payment(payment.customer, payment.package, payment)
-            # Loyalty points: a failure here is logged and ignored. It must never undo or delay a real payment.
+        if payment.status not in (Payment.Status.PENDING, Payment.Status.VERIFYING):
+            return JsonResponse({'ResultCode': 0, 'ResultDesc': 'Already processed'})
+
+        receipt = None
+        transaction_time = None
+        if str(result_code) == '0':
             try:
-                from apps.loyalty.services import award_for_payment
-                award_for_payment(payment)
-            except Exception:  # noqa: BLE001
-                logger.exception('Loyalty points could not be awarded for payment %s', payment.pk)
-        else:
-            # 1032 = customer cancelled; anything else = failed/timeout.
-            payment.status = Payment.Status.CANCELLED if result_code == 1032 else Payment.Status.FAILED
-            payment.raw_callback_payload = body
-            payment.save(update_fields=['status', 'raw_callback_payload', 'updated_at'])
+                callback_amount = Decimal(str(callback_items.get('Amount')))
+            except (InvalidOperation, TypeError):
+                _audit_payment_callback(
+                    request,
+                    checkout_request_id,
+                    result_code,
+                    PaymentCallbackAudit.Outcome.INVALID_METADATA,
+                    payment,
+                )
+                return JsonResponse({'ResultCode': 1, 'ResultDesc': 'Missing or invalid amount'}, status=400)
+            receipt = str(callback_items.get('MpesaReceiptNumber') or '').strip()
+            if callback_amount != payment.amount or not receipt or len(receipt) > 32:
+                _audit_payment_callback(
+                    request,
+                    checkout_request_id,
+                    result_code,
+                    PaymentCallbackAudit.Outcome.PAYMENT_MISMATCH,
+                    payment,
+                )
+                logger.warning(
+                    'Rejected M-Pesa callback metadata for payment %s: amount or receipt mismatch',
+                    payment.pk,
+                )
+                return JsonResponse({'ResultCode': 1, 'ResultDesc': 'Payment metadata mismatch'}, status=400)
+            if Payment._base_manager.filter(
+                mpesa_receipt_number=receipt,
+            ).exclude(pk=payment.pk).exists():
+                _audit_payment_callback(
+                    request,
+                    checkout_request_id,
+                    result_code,
+                    PaymentCallbackAudit.Outcome.RECEIPT_REUSED,
+                    payment,
+                )
+                logger.warning('Rejected reused M-Pesa receipt for payment %s', payment.pk)
+                return JsonResponse({'ResultCode': 1, 'ResultDesc': 'Receipt already used'}, status=409)
+            transaction_time = _parse_transaction_date(callback_items.get('TransactionDate'))
+
+        payment.status = Payment.Status.VERIFYING
+        payment.mpesa_receipt_number = receipt
+        payment.transaction_timestamp = transaction_time
+        payment.raw_callback_payload = None
+        try:
+            with transaction.atomic():
+                payment.save(update_fields=[
+                    'status', 'mpesa_receipt_number', 'transaction_timestamp',
+                    'raw_callback_payload', 'updated_at',
+                ])
+        except IntegrityError:
+            _audit_payment_callback(
+                request,
+                checkout_request_id,
+                result_code,
+                PaymentCallbackAudit.Outcome.RECEIPT_REUSED,
+                payment,
+            )
+            logger.warning('Rejected concurrent reuse of M-Pesa receipt for payment %s', payment.pk)
+            return JsonResponse({'ResultCode': 1, 'ResultDesc': 'Receipt already used'}, status=409)
 
     return JsonResponse({'ResultCode': 0, 'ResultDesc': 'Accepted'})

@@ -1,0 +1,35 @@
+{% extends "platform/base.html" %}
+{% block title %}{{ tenant.name }}{% endblock %}
+{% block content %}
+  <p><a href="{% url 'platform:dashboard' %}">← Tenants</a></p>
+  <h1>{{ tenant.name }}</h1>
+  <dl>
+    <dt>Slug</dt><dd>{{ tenant.slug }}</dd>
+    <dt>Primary domain</dt><dd>{{ tenant.primary_domain|default:"Not configured" }}</dd>
+    <dt>Status</dt><dd>{{ tenant.get_status_display }}</dd>
+    <dt>Created</dt><dd>{{ tenant.created_at }}</dd>
+  </dl>
+  {% if snapshot %}
+    <section>
+      <h2>Read-only support snapshot</h2>
+      <p>Reason: {{ grant.reason }}</p>
+      <dl>
+        <dt>Customers</dt><dd>{{ snapshot.customers }}</dd>
+        <dt>Packages</dt><dd>{{ snapshot.packages }}</dd>
+        <dt>Payments</dt><dd>{{ snapshot.payments }}</dd>
+        <dt>Routers</dt><dd>{{ snapshot.routers }}</dd>
+      </dl>
+      <p class="muted">Only aggregate counts are shown. No tenant actions are available in support mode.</p>
+    </section>
+  {% elif form %}
+    <section>
+      <h2>Start time-limited support access</h2>
+      <p>Access lasts 30 minutes and is read-only. Starting and ending access is recorded in the platform audit log.</p>
+      <form method="post" action="{% url 'platform:start_access' tenant.pk %}">
+        {% csrf_token %}
+        {{ form.as_p }}
+        <button type="submit">Start support access</button>
+      </form>
+    </section>
+  {% endif %}
+{% endblock %}

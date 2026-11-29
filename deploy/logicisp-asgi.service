@@ -1,0 +1,23 @@
+[Unit]
+Description=LOGIC ISP Django ASGI service for WebSockets
+After=network.target postgresql.service redis-server.service
+Wants=postgresql.service redis-server.service
+
+[Service]
+Type=simple
+User=logicisp
+Group=logicisp
+WorkingDirectory=/srv/logicisp
+EnvironmentFile=/etc/logicisp/logicisp.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/srv/logicisp/venv/bin/daphne -b 127.0.0.1 -p 8001 config.asgi:application
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/logicisp/media
+
+[Install]
+WantedBy=multi-user.target

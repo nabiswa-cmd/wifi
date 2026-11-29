@@ -1,0 +1,82 @@
+{% extends "core/admin_base.html" %}
+
+{% block admin_title %}Platform Subscription{% endblock %}
+
+{% block admin_content %}
+<section class="card" style="padding:24px;margin-bottom:20px">
+  <h1>Platform subscription</h1>
+  {% if subscription %}
+    <p><strong>Status:</strong> {{ subscription.get_status_display }}</p>
+    <p><strong>Plan:</strong> {{ subscription.plan.name|default:"Needs platform review" }}</p>
+    {% if subscription.current_period_end %}
+      <p><strong>Current period ends:</strong> {{ subscription.current_period_end|date:"d M Y, H:i" }}</p>
+    {% endif %}
+    {% if subscription.status == "LEGACY" %}
+      <p>Your existing account is in the legacy review period. Choose a plan when you are ready to move to platform billing.</p>
+    {% elif subscription.status == "SUSPENDED" %}
+      <p>New customer access is paused. Existing paid sessions remain available until their own expiry. Choose a plan to reactivate service.</p>
+    {% elif subscription.status == "TRIAL" %}
+      <p>Your one-day trial is active. Select a plan below to set up renewal.</p>
+    {% endif %}
+  {% else %}
+    <p>Platform billing has not been configured for this business. Contact platform support.</p>
+  {% endif %}
+  <p>Platform subscription payments are collected separately from your customers' Wi-Fi payments.</p>
+</section>
+
+<section class="card" style="padding:24px;margin-bottom:20px">
+  <h2>Available plans</h2>
+  {% if plans %}
+    {% for plan in plans %}
+      <article style="padding:16px 0;border-bottom:1px solid var(--color-border)">
+        <h3>{{ plan.name }} — {{ plan.currency }} {{ plan.price|floatformat:0 }}</h3>
+        {% if plan.description %}<p>{{ plan.description|linebreaksbr }}</p>{% endif %}
+        <p>Billed every {{ plan.interval_months }} month{{ plan.interval_months|pluralize }}.</p>
+        <form method="post" action="{% url 'core:platform_billing_checkout' plan.id %}">
+          {% csrf_token %}
+          <label>
+            M-Pesa number
+            <input type="tel" name="phone_number" autocomplete="tel" inputmode="tel" required placeholder="0712345678">
+          </label>
+          <button type="submit">Pay with M-Pesa</button>
+        </form>
+      </article>
+    {% endfor %}
+  {% else %}
+    <p>No paid plans are available yet. Platform staff can add plans in the main admin panel.</p>
+  {% endif %}
+</section>
+
+<section class="card" style="padding:24px">
+  <h2>Invoices</h2>
+  {% if invoices %}
+    <div style="overflow-x:auto">
+      <table>
+        <thead>
+          <tr><th>Invoice</th><th>Plan</th><th>Period</th><th>Amount</th><th>Status</th><th>Payment</th></tr>
+        </thead>
+        <tbody>
+          {% for invoice in invoices %}
+            <tr>
+              <td>{{ invoice.invoice_number }}</td>
+              <td>{{ invoice.plan.name }}</td>
+              <td>{{ invoice.period_start|date:"d M Y" }} – {{ invoice.period_end|date:"d M Y" }}</td>
+              <td>{{ invoice.currency }} {{ invoice.amount|floatformat:2 }}</td>
+              <td>{{ invoice.get_status_display }}</td>
+              <td>
+                {% for payment in invoice.payments.all %}
+                  {{ payment.get_status_display }}{% if payment.mpesa_receipt_number %} ({{ payment.mpesa_receipt_number }}){% endif %}{% if not forloop.last %}<br>{% endif %}
+                {% empty %}
+                  —
+                {% endfor %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p>No platform invoices yet.</p>
+  {% endif %}
+</section>
+{% endblock %}

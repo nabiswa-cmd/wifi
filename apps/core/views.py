@@ -17,12 +17,25 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods, require_POST
 
 from apps.tenants.roles import staff_role_name
+from apps.core.rate_limits import is_rate_limited
 
 
 def admin_login(request):
     """Staff login for the branded dashboard (Section 34)."""
     if request.method == 'POST':
         identifier = request.POST.get('username', '').strip()
+        ip_limited = is_rate_limited(request, 'tenant-login-ip', 60, 900)
+        identity_limited = is_rate_limited(
+            request, 'tenant-login-identity', 10, 900, subject=identifier.casefold(),
+        )
+        if ip_limited or identity_limited:
+            return render(request, 'core/login.html', {
+                'error': 'Too many sign-in attempts. Try again in 15 minutes.',
+                'google_oauth_enabled': bool(
+                    settings.GOOGLE_OAUTH_CLIENT_ID and settings.GOOGLE_OAUTH_CLIENT_SECRET
+                ),
+                'google_client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
+            }, status=429)
         password = request.POST.get('password')
         user = authenticate(
             request,
@@ -113,10 +126,11 @@ def dashboard(request):
     """
     from datetime import timedelta
     from apps.customers.models import Customer
-    from apps.billing.models import Payment, Subscription
+    from apps.billing.models import Payment, TenantSubscription
     from apps.core import connections as conn
     from apps.core import customer_insights as insights
-    from apps.mikrotik.models import InternetSession
+    from apps.mikrotik.models import InternetSession, MikroTikRouter
+    from apps.mikrotik.services import RadiusBackend, get_mikrotik_service
 
     today = timezone.localdate()
 
@@ -160,6 +174,44 @@ def dashboard(request):
     monthly_labels = [m['month'].strftime('%b %Y') for m in monthly]
     monthly_totals = [float(m['total']) for m in monthly]
 
+    router_health = []
+    for router in MikroTikRouter.objects.filter(is_active=True).order_by('name'):
+        backend = get_mikrotik_service(router)
+        status = backend.test_connection()
+        signal_at = (
+            router.last_radius_activity_at if isinstance(backend, RadiusBackend)
+            else router.last_checked_at
+        )
+        signal_age_seconds = None
+        if signal_at:
+            signal_age_seconds = max(
+                0,
+                int((timezone.now() - signal_at).total_seconds()),
+            )
+        router_health.append({
+            'router': router,
+            'connected': status.connected,
+            'state': 'Online' if status.connected else ('Offline' if signal_at else 'No signal'),
+            'signal_source': 'RADIUS' if isinstance(backend, RadiusBackend) else 'Agent',
+            'signal_age_seconds': signal_age_seconds,
+            'detail': status.detail,
+        })
+
+    tenant_subscription = TenantSubscription.objects.filter(
+        tenant=request.tenant,
+    ).select_related('plan').first()
+    trial_hours_remaining = None
+    if (
+        tenant_subscription
+        and tenant_subscription.plan
+        and tenant_subscription.plan.is_trial
+        and tenant_subscription.current_period_end
+    ):
+        seconds_remaining = (
+            tenant_subscription.current_period_end - timezone.now()
+        ).total_seconds()
+        trial_hours_remaining = max(0, int((seconds_remaining + 3599) // 3600))
+
     context = {
         'greeting': greeting,
         'display_name': display_name,
@@ -183,6 +235,15 @@ def dashboard(request):
         'pending_payments': payments_today.filter(status=Payment.Status.PENDING).count(),
         'active_users': insights.count('subscribed'),
         'todays_sessions': InternetSession.objects.filter(login_time__date=today).count(),
+        'router_health': router_health,
+        'routers_online': sum(item['connected'] for item in router_health),
+        'routers_total': len(router_health),
+        'recent_payments': Payment.objects.select_related(
+            'customer', 'package',
+        ).order_by('-created_at')[:5],
+        'recent_customers': Customer.objects.order_by('-created_at')[:5],
+        'tenant_subscription': tenant_subscription,
+        'trial_hours_remaining': trial_hours_remaining,
         'chart_labels': [d.strftime('%d %b') for d in chart_days],
         'chart_revenue': [float(revenue_by_day.get(d, 0)) for d in chart_days],
         'chart_sessions': [sessions_by_day.get(d, 0) for d in chart_days],
@@ -204,6 +265,41 @@ def dashboard(request):
         },
     }
     return render(request, 'core/dashboard.html', context)
+
+
+@login_required(login_url='core:admin_login')
+@require_http_methods(['GET'])
+def live_usage_snapshot(request):
+    if not staff_role_name(request.user, request.tenant):
+        return HttpResponseForbidden('Staff access is required.')
+
+    from datetime import timedelta
+    from apps.mikrotik.models import InternetSession
+
+    cutoff = timezone.now() - timedelta(minutes=7)
+    sessions = InternetSession.objects.filter(
+        tenant=request.tenant,
+        status=InternetSession.Status.ACTIVE,
+        router__is_active=True,
+        last_usage_at__gte=cutoff,
+    ).select_related('router').order_by('-last_usage_at')[:100]
+
+    return JsonResponse({
+        'sessions': [
+            {
+                'id': session.pk,
+                'router': session.router.name,
+                'username': session.mikrotik_username,
+                'status': session.status,
+                'upload_rate_bps': session.upload_rate_bps,
+                'download_rate_bps': session.download_rate_bps,
+                'bytes_uploaded': session.bytes_uploaded,
+                'bytes_downloaded': session.bytes_downloaded,
+                'last_usage_at': session.last_usage_at.isoformat(),
+            }
+            for session in sessions
+        ],
+    })
 
 def shareholder_login(request):
     """
@@ -1744,7 +1840,11 @@ def run_scheduled_tasks(request):
         return JsonResponse({'detail': 'Unauthorized'}, status=401)
 
     results = {}
-    for name in ('expire_subscriptions', 'sync_mikrotik'):
+    for name in (
+        'expire_subscriptions',
+        'process_platform_subscriptions',
+        'sync_mikrotik',
+    ):
         buf = io.StringIO()
         try:
             call_command(name, stdout=buf)

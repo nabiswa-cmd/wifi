@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Service temporarily unavailable</title>
+  <style>
+    body { font: 16px/1.5 system-ui, sans-serif; margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f5f7fa; color: #172033; }
+    main { max-width: 520px; margin: 24px; padding: 32px; border-radius: 16px; background: #fff; box-shadow: 0 8px 32px #17203318; }
+    a { color: #2457c5; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Service temporarily unavailable</h1>
+    <p>This business portal is temporarily unavailable. Please contact the business administrator for assistance.</p>
+    {% if request.tenant_membership and request.tenant_membership.role.name == 'ADMIN' or request.tenant_membership and request.tenant_membership.role.name == 'SUPER_ADMIN' %}
+      <p><a href="{% url 'core:platform_billing' %}">Review subscription and renewal options</a></p>
+    {% endif %}
+  </main>
+</body>
+</html>

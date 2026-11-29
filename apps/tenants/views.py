@@ -21,6 +21,7 @@ from django.utils.text import slugify
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from apps.accounts.models import Role, StaffProfile, User
+from apps.core.rate_limits import is_rate_limited
 
 from .forms import (
     TenantBusinessNameForm,
@@ -134,6 +135,8 @@ def _create_tenant_owner(
                 primary_domain=f'{slug}.{settings.PLATFORM_BASE_DOMAIN}',
                 status=Tenant.Status.TRIAL,
             )
+            from apps.billing.platform_services import start_trial_subscription
+            start_trial_subscription(tenant)
 
             names = owner_name.strip().split(maxsplit=1)
             owner = User(
@@ -225,6 +228,8 @@ def _issue_otp(pending, now):
 def signup(request):
     if request.method == 'GET':
         return _signup_page(request)
+    if is_rate_limited(request, 'tenant-signup-ip', 20, 3600):
+        return _signup_page(request, error='Too many signup attempts. Try again later.', status=429)
 
     if request.POST.get('action') == 'google':
         business_form = TenantBusinessNameForm(request.POST)
@@ -252,6 +257,8 @@ def signup(request):
         return _signup_page(request, form=form, status=503)
 
     email = form.cleaned_data['email']
+    if is_rate_limited(request, 'tenant-signup-email', 5, 3600, subject=email.casefold()):
+        return _signup_page(request, form=form, error='Too many signup attempts for this email.', status=429)
     if User._base_manager.filter(email__iexact=email).exists():
         form.add_error('email', 'This email cannot be used for a new owner account. Try signing in instead.')
         return _signup_page(request, form=form, status=400)
@@ -298,12 +305,12 @@ def signup(request):
     return redirect('tenants:signup_verify')
 
 
-def _verification_page(request, error='', form=None):
+def _verification_page(request, error='', form=None, status=200):
     return render(request, 'tenants/signup_verify.html', {
         'email': request.session.get('tenant_signup_email', ''),
         'error': error,
         'form': form or TenantSignupVerificationForm(),
-    })
+    }, status=status)
 
 
 @require_http_methods(['GET', 'POST'])
@@ -317,6 +324,18 @@ def verify_signup_email(request):
             request.session.pop('tenant_signup_email', None)
             return redirect('tenants:signup')
         return _verification_page(request)
+    if is_rate_limited(request, 'tenant-signup-verify-ip', 40, 3600):
+        return _verification_page(
+            request,
+            error='Too many verification requests. Try again later.',
+            status=429,
+        )
+    if is_rate_limited(request, 'tenant-signup-verify-email', 10, 3600, subject=email.casefold()):
+        return _verification_page(
+            request,
+            error='Too many verification requests. Try again later.',
+            status=429,
+        )
 
     if request.POST.get('action') == 'resend':
         now = timezone.now()

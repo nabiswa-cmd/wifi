@@ -6,7 +6,7 @@ import datetime as dt
 from decimal import Decimal
 
 from django.core import mail
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -17,6 +17,7 @@ from apps.billing.models import (
 from apps.core.models import SystemSettings
 from apps.customers.models import Customer
 from apps.packages.models import InternetPackage
+from apps.platform.test_utils import login_as_platform_owner
 
 
 def _make_user(username, role_name, email=''):
@@ -194,7 +195,7 @@ class VoucherConnectTimingTests(TestCase):
         # And the status poll never queued duplicate work while the job was in flight.
         self.assertEqual(MikroTikJob.objects.filter(job_type='BYPASS_MAC').count(), 1)
 
-    def test_status_requeues_when_first_bypass_failed(self):
+    def test_status_poll_is_read_only_after_first_bypass_failed(self):
         import json
         from django.test import RequestFactory
         from apps.mikrotik.models import MikroTikJob, MikroTikProfile, MikroTikRouter
@@ -216,6 +217,15 @@ class VoucherConnectTimingTests(TestCase):
 
         get = RequestFactory().get('/s/', {'mac': mac})
         vviews.voucher_status(get, voucher.id)
+        self.assertEqual(MikroTikJob.objects.filter(job_type='BYPASS_MAC', status='PENDING').count(), 0)
+
+        retry = RequestFactory().post('/vouchers/redeem/', {
+            'voucher_code': voucher.code,
+            'voucher_phone': cust.phone_number,
+            'mac': mac,
+        })
+        response = vviews.redeem_voucher(retry)
+        self.assertEqual(response.status_code, 200)
         self.assertEqual(MikroTikJob.objects.filter(job_type='BYPASS_MAC', status='PENDING').count(), 1)
 
 
@@ -496,10 +506,14 @@ class MpesaEarningsAdjustmentTests(TestCase):
         self.client.post(reverse('core:subscribe_new_period'))
         self.assertEqual(EarningsPeriod.current().compute_revenue(), Decimal('0.00'))
 
+    @override_settings(ROOT_URLCONF='config.platform_urls', PLATFORM_ADMIN_HOST='testserver')
     def test_admin_page_shows_calculated_adjustments_and_displayed_total(self):
         self._adjust('250')
-        self.client.force_login(self.root)
-        resp = self.client.get(reverse('admin:billing_earningsperiod_change', args=[self.period.pk]))
+        login_as_platform_owner(self.client, self.root)
+        resp = self.client.get(
+            reverse('admin:billing_earningsperiod_change', args=[self.period.pk]),
+            HTTP_HOST='testserver',
+        )
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, 'M-Pesa total (calculated)')
         self.assertContains(resp, 'KSh 1,250.00')
@@ -518,9 +532,10 @@ class MpesaEarningsAdjustmentTests(TestCase):
         self.period.save()
         self.assertFalse(inline.has_add_permission(req, self.period))      # closed cycle is frozen
 
+    @override_settings(ROOT_URLCONF='config.platform_urls', PLATFORM_ADMIN_HOST='testserver')
     def test_admin_save_records_who_entered_it(self):
         from apps.billing.models import EarningsAdjustment
-        self.client.force_login(self.root)
+        login_as_platform_owner(self.client, self.root)
         url = reverse('admin:billing_earningsperiod_change', args=[self.period.pk])
         local = timezone.localtime(self.period.start_at)
         resp = self.client.post(url, {
@@ -529,7 +544,7 @@ class MpesaEarningsAdjustmentTests(TestCase):
             'adjustments-TOTAL_FORMS': '1', 'adjustments-INITIAL_FORMS': '0',
             'adjustments-MIN_NUM_FORMS': '0', 'adjustments-MAX_NUM_FORMS': '1000',
             'adjustments-0-amount': '-150', 'adjustments-0-note': 'refunded customer',
-        })
+        }, HTTP_HOST='testserver')
         self.assertEqual(resp.status_code, 302, getattr(resp, 'context', None) and resp.context['errors'])
         adj = EarningsAdjustment.objects.get()
         self.assertEqual(adj.amount, Decimal('-150.00'))

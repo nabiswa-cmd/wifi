@@ -59,8 +59,7 @@ def stk_push(
     Sends the actual STK push to the customer's phone. Returns Daraja's
     JSON response (contains CheckoutRequestID/MerchantRequestID). This
     response only confirms the *prompt was sent*  never treat it as proof
-    of payment. Only apps.billing.views.mpesa_callback, driven by
-    Safaricom's callback, may call Payment.mark_success().
+    of payment. Payment success requires STK Query verification.
     """
     token = get_access_token()
     password, timestamp = _password_and_timestamp()
@@ -94,4 +93,36 @@ def stk_push(
         logger.error('STK push rejected by Daraja: %s', data)
         raise MpesaError(data.get('errorMessage') or data.get('ResponseDescription') or 'STK push failed')
 
+    return data
+
+
+def stk_query(checkout_request_id: str) -> dict:
+    """Ask Daraja for the final outcome of an existing STK request."""
+    token = get_access_token()
+    password, timestamp = _password_and_timestamp()
+    payload = {
+        'BusinessShortCode': settings.MPESA_SHORTCODE,
+        'Password': password,
+        'Timestamp': timestamp,
+        'CheckoutRequestID': checkout_request_id,
+    }
+
+    resp = requests.post(
+        f'{_base_url()}/mpesa/stkpushquery/v1/query',
+        json=payload,
+        headers={'Authorization': f'Bearer {token}'},
+        timeout=15,
+    )
+    try:
+        data = resp.json()
+    except ValueError:
+        raise MpesaError(f'Non-JSON STK query response from Daraja: {resp.status_code}')
+
+    if resp.status_code != 200 or str(data.get('ResponseCode')) != '0':
+        logger.error('STK query rejected by Daraja: %s', data)
+        raise MpesaError(
+            data.get('errorMessage')
+            or data.get('ResponseDescription')
+            or 'STK query failed'
+        )
     return data

@@ -2,6 +2,7 @@ import datetime as dt
 import json
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from django.core.management import call_command
 from django.test import RequestFactory, TestCase, override_settings
@@ -116,6 +117,23 @@ class CentralRadiusTests(TestCase):
         self.router.refresh_from_db()
         self.assertIsNotNone(self.router.last_radius_activity_at)
 
+    def test_suspended_tenant_rejects_new_radius_authorization(self):
+        self.tenant.status = Tenant.Status.SUSPENDED
+        self.tenant.save(update_fields=['status', 'updated_at'])
+
+        response = self.client.post(
+            f'/api/mikrotik/radius/{self.router.radius_nas_identifier.hex}/authorize/',
+            data=json.dumps({
+                'User-Name': {'value': [self.mac_address.replace(':', '').lower()]},
+                'Service-Type': {'value': ['Login-User']},
+            }),
+            content_type='application/json',
+            **self._radius_headers(),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'control': {'Auth-Type': 'Reject'}})
+
     def test_expired_subscription_is_rejected(self):
         self.subscription.expiry_time = timezone.now() - dt.timedelta(seconds=1)
         self.subscription.save(update_fields=['expiry_time', 'updated_at'])
@@ -184,6 +202,65 @@ class CentralRadiusTests(TestCase):
         self.assertEqual(session.subscription, self.subscription)
         self.assertEqual(session.login_time, original_login_time)
         self.assertIsNotNone(session.logout_time)
+
+    def test_radius_interim_updates_rates_cumulative_totals_and_unique_identity(self):
+        from unittest.mock import patch
+
+        from apps.mikrotik.radius import _counter_delta
+
+        base_url = f'/api/mikrotik/radius/{self.router.radius_nas_identifier.hex}/accounting/'
+        start_time = timezone.now()
+        attributes = {
+            'User-Name': {'value': [self.mac_address]},
+            'Service-Type': {'value': ['Login-User']},
+            'Acct-Session-Id': {'value': ['session-unique-start']},
+            'Acct-Unique-Session-Id': {'value': ['unique-session-123']},
+            'Acct-Input-Octets': {'value': [100]},
+            'Acct-Output-Octets': {'value': [200]},
+            'Acct-Status-Type': {'value': ['Start']},
+        }
+        with patch('apps.mikrotik.radius.timezone.now', return_value=start_time):
+            response = self.client.post(
+                base_url,
+                data=json.dumps(attributes),
+                content_type='application/json',
+                **self._radius_headers(),
+            )
+        self.assertEqual(response.status_code, 204)
+
+        attributes['Acct-Session-Id'] = {'value': ['session-unique-interim']}
+        attributes['Acct-Input-Octets'] = {'value': [1100]}
+        attributes['Acct-Output-Octets'] = {'value': [2200]}
+        attributes['Acct-Status-Type'] = {'value': ['Interim-Update']}
+        with patch(
+            'apps.mikrotik.radius.timezone.now',
+            return_value=start_time + dt.timedelta(seconds=10),
+        ):
+            response = self.client.post(
+                base_url,
+                data=json.dumps(attributes),
+                content_type='application/json',
+                **self._radius_headers(),
+            )
+        self.assertEqual(response.status_code, 204)
+
+        session = InternetSession.objects.get(
+            router=self.router,
+            radius_unique_session_id='unique-session-123',
+        )
+        self.assertEqual(session.radius_session_id, 'session-unique-interim')
+        self.assertEqual(session.bytes_uploaded, 1100)
+        self.assertEqual(session.bytes_downloaded, 2200)
+        self.assertEqual(session.upload_rate_bps, 800)
+        self.assertEqual(session.download_rate_bps, 1600)
+        self.assertEqual(
+            InternetSession.objects.filter(
+                router=self.router,
+                radius_unique_session_id='unique-session-123',
+            ).count(),
+            1,
+        )
+        self.assertEqual(_counter_delta(5, (2 ** 32) - 6), 11)
 
     def test_radius_api_requires_token(self):
         response = self.client.post(
@@ -305,6 +382,7 @@ class CentralRadiusTests(TestCase):
                 phone_number=self.customer.phone_number,
                 amount=self.package.price,
                 status=Payment.Status.SUCCESS,
+                mac_address=self.mac_address,
             )
             subscription = Subscription.objects.create(
                 customer=self.customer,
@@ -318,6 +396,14 @@ class CentralRadiusTests(TestCase):
         initial = self.client.get(status_url, HTTP_HOST=self.tenant.primary_domain)
         self.assertEqual(initial.status_code, 200)
         self.assertFalse(initial.json()['connected'])
+        self.assertFalse(MikroTikRadiusAccount.objects.filter(
+            router=self.router, subscription=subscription, username=self.mac_address,
+        ).exists())
+
+        self.assertIsNone(connect_payment_device(
+            RequestFactory().get('/billing/status/', {'mac': self.mac_address}),
+            payment,
+        ))
         self.assertTrue(MikroTikRadiusAccount.objects.filter(
             router=self.router, subscription=subscription, username=self.mac_address,
         ).exists())
@@ -338,6 +424,65 @@ class CentralRadiusTests(TestCase):
         connected = self.client.get(status_url, HTTP_HOST=self.tenant.primary_domain)
         self.assertTrue(connected.json()['connected'])
         self.assertFalse(MikroTikJob.objects.filter(router=self.router).exists())
+
+    @patch(
+        'apps.billing.payment_services.mpesa.stk_query',
+        return_value={
+            'ResponseCode': '0',
+            'ResultCode': '0',
+            'CheckoutRequestID': 'radius-payment-checkout',
+        },
+    )
+    def test_verified_callback_provisions_router_without_status_get(self, stk_query):
+        with tenant_context(self.tenant):
+            payment = Payment.objects.create(
+                customer=self.customer,
+                package=self.package,
+                phone_number=self.customer.phone_number,
+                amount=self.package.price,
+                status=Payment.Status.PENDING,
+                checkout_request_id='radius-payment-checkout',
+                mac_address=self.mac_address,
+            )
+        callback = {
+            'Body': {
+                'stkCallback': {
+                    'CheckoutRequestID': 'radius-payment-checkout',
+                    'ResultCode': 0,
+                    'CallbackMetadata': {
+                        'Item': [
+                            {'Name': 'Amount', 'Value': 10},
+                            {'Name': 'MpesaReceiptNumber', 'Value': 'RADIUS123'},
+                            {'Name': 'TransactionDate', 'Value': 20260101120000},
+                        ],
+                    },
+                },
+            },
+        }
+
+        response = self.client.post(
+            '/api/mpesa/callback/',
+            data=json.dumps(callback),
+            content_type='application/json',
+            HTTP_HOST=self.tenant.primary_domain,
+        )
+        self.assertEqual(response.status_code, 200)
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.VERIFYING)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            call_command('process_customer_payments')
+
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.SUCCESS)
+        stk_query.assert_called_once_with('radius-payment-checkout')
+        subscription = Subscription.objects.get(payment=payment)
+        self.assertTrue(MikroTikRadiusAccount.objects.filter(
+            router=self.router,
+            subscription=subscription,
+            username=self.mac_address,
+            is_enabled=True,
+        ).exists())
 
     def test_pppoe_subscription_is_provisioned_in_radius_without_agent_job(self):
         with tenant_context(self.tenant):

@@ -11,28 +11,40 @@
     {% endif %}
     <span>{{ branding.business_name|default:"LOGIC ISP" }}</span>
   </div>
-    <nav>
+    <nav aria-label="Primary navigation">
+      <div class="sidebar-section">Overview</div>
       <a href="{% url 'core:dashboard' %}" class="{% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}">Dashboard</a>
+      {% if request.tenant_membership and request.tenant_membership.role.name == 'ADMIN' or request.tenant_membership and request.tenant_membership.role.name == 'SUPER_ADMIN' %}
+      <a href="{% url 'core:platform_billing' %}" class="{% if request.resolver_match.url_name == 'platform_billing' %}active{% endif %}">Platform Subscription</a>
+      {% endif %}
+      {% if tenant_features.SHAREHOLDERS %}
       {% if request.user.staff_profile.role.name == 'SUPER_ADMIN' or request.user.staff_profile.role.name == 'SHAREHOLDER' %}
       <a href="{% url 'core:revenue_dashboard' %}" class="{% if request.resolver_match.url_name == 'revenue_dashboard' %}active{% endif %}">Revenue</a>
       {% if tenant_shareholder %}<a href="{% url 'core:my_transactions' %}" class="{% if request.resolver_match.url_name == 'my_transactions' %}active{% endif %}">My Transactions</a>{% endif %}
+      {% endif %}
+      {% endif %}
+      {% if request.user.staff_profile.role.name == 'SUPER_ADMIN' or tenant_features.SHAREHOLDERS and request.user.staff_profile.role.name == 'SHAREHOLDER' %}
+      <div class="sidebar-section">Support</div>
       <a href="{% url 'core:feedback_list' %}" class="{% if request.resolver_match.url_name == 'feedback_list' %}active{% endif %}">
         Customer Feedback
         {% if feedback_new_count %}<span class="sidebar-badge">{{ feedback_new_count }}</span>{% endif %}
       </a>
       {% endif %}
-      {% if request.user.staff_profile.role.name == 'SUPER_ADMIN' %}
+      {% if tenant_features.SHAREHOLDERS and request.user.staff_profile.role.name == 'SUPER_ADMIN' %}
       <a href="{% url 'core:shareholder_activity' %}" class="{% if request.resolver_match.url_name == 'shareholder_activity' %}active{% endif %}">Shareholder Activity</a>
       {% endif %}
+      <div class="sidebar-section">Customers &amp; billing</div>
       <a href="{% url 'core:payments' %}" class="{% if request.resolver_match.url_name == 'payments' %}active{% endif %}">Payments</a>
       <a href="{% url 'core:customer_list' %}" class="{% if request.resolver_match.url_name == 'customer_list' %}active{% endif %}">Customers</a>
       {% if request.tenant_membership.role.name == 'SUPER_ADMIN' or request.tenant_membership.role.name == 'ADMIN' %}
       <a href="{% url 'core:tenant_payout_settings' %}" class="{% if request.resolver_match.url_name == 'tenant_payout_settings' %}active{% endif %}">Settlement Details</a>
       {% endif %}
       <a href="{% url 'core:subscriptions' %}" class="{% if request.resolver_match.url_name == 'subscriptions' %}active{% endif %}">Subscriptions</a>
+      <div class="sidebar-section">Network operations</div>
       <a href="{% url 'core:connections' %}" class="{% if request.resolver_match.url_name == 'connections' %}active{% endif %}">Connections</a>
       {% if request.user.staff_profile.role.name == 'SUPER_ADMIN' or request.user.staff_profile.role.name == 'ADMIN' %}
       <a href="{% url 'core:router_setup' %}" class="{% if request.resolver_match.url_name == 'router_setup' or request.resolver_match.url_name == 'rotate_router_agent_token' %}active{% endif %}">MikroTik Routers</a>
+      <a href="{% url 'core:portal_builder' %}" class="{% if request.resolver_match.url_name == 'portal_builder' %}active{% endif %}">Customer Portal</a>
       {% endif %}
       <a href="{% url 'core:packages' %}" class="{% if request.resolver_match.url_name == 'packages' %}active{% endif %}">Packages</a>
       <a href="{% url 'core:fup_monitor' %}" class="{% if request.resolver_match.url_name == 'fup_monitor' %}active{% endif %}">Usage &amp; FUP</a>
@@ -62,7 +74,7 @@
       <hr style="border-color:rgba(255,255,255,.12); margin:8px 16px;">
       <a href="{% url 'core:my_account' %}" class="{% if request.resolver_match.url_name == 'my_account' %}active{% endif %}">My Account</a>
       {% if request.user.staff_profile.role.name == 'SUPER_ADMIN' %}
-      <a href="/django-admin/" target="_blank" rel="noopener">Full Django Admin ↗</a>
+      <a href="{{ request.scheme }}://{{ platform_admin_host }}/django-admin/" target="_blank" rel="noopener">Full Platform Admin ↗</a>
       {% endif %}
       <a href="{% url 'core:logout' %}">Logout</a>
     </nav>
@@ -123,10 +135,16 @@
     border-bottom: 1px solid rgba(255,255,255,.1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .admin-sidebar nav { display: flex; flex-direction: column; padding: 8px 0; }
+  .admin-sidebar .sidebar-section {
+    padding: 10px 16px 4px; color: #8a8a8a; font-size: .68rem;
+    font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+  }
   .admin-sidebar nav a {
     padding: 11px 16px; color: #c9c9c9; text-decoration: none; font-size: .85rem;
   }
-  .admin-sidebar nav a:hover, .admin-sidebar nav a.active { background: var(--color-primary); color: var(--color-on-primary); }
+  .admin-sidebar nav a:hover, .admin-sidebar nav a.active,
+  .admin-sidebar nav a:focus-visible { background: var(--color-primary); color: var(--color-on-primary); }
+  .admin-sidebar nav a:focus-visible { outline: 2px solid var(--color-on-primary); outline-offset: -3px; }
   .sidebar-badge {
     display: inline-block; min-width: 18px; padding: 1px 6px; margin-left: 6px;
     border-radius: 999px; background: var(--status-danger); color: #fff;
@@ -251,6 +269,10 @@
     .stat-icon { flex-basis: 34px; width: 34px; height: 34px; font-size: 1rem; }
     .stat-value { font-size: 1.2rem; }
     .chart-box { height: 220px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .admin-sidebar, .stat-tile, .wifi-decoration, .rain-container,
+    .toast, .toast-leaving { animation: none !important; transition: none !important; }
   }
 
   /* Filter bars, chips, pills, pager (Customers / Subscriptions / Payments) */

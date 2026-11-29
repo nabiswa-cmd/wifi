@@ -3,6 +3,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from apps.accounts.models import Role, StaffProfile, User
+from apps.platform.test_utils import login_as_platform_owner
 
 from .models import Tenant, TenantDarajaSettings, TenantMembership, TenantPayoutProfile
 
@@ -86,6 +87,7 @@ class TenantPaymentSettingsTests(TestCase):
 
         self.assertEqual(response.status_code, 403)
 
+    @override_settings(ROOT_URLCONF='config.platform_urls', PLATFORM_ADMIN_HOST='testserver')
     def test_daraja_credentials_are_encrypted_and_not_rendered_by_admin(self):
         configuration = TenantDarajaSettings.objects.create(
             tenant=self.tenant,
@@ -110,9 +112,9 @@ class TenantPaymentSettingsTests(TestCase):
             password='test-password',
             email='platform-admin@example.test',
         )
-        self.client.force_login(platform_admin)
+        login_as_platform_owner(self.client, platform_admin)
         url = reverse('admin:tenants_tenantdarajasettings_change', args=[configuration.pk])
-        response = self.client.get(url, HTTP_HOST='logicisp.test', secure=True)
+        response = self.client.get(url, HTTP_HOST='testserver', secure=True)
 
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, 'tenant-consumer-secret')
@@ -129,7 +131,7 @@ class TenantPaymentSettingsTests(TestCase):
                 'passkey': '',
                 '_save': 'Save',
             },
-            HTTP_HOST='logicisp.test',
+            HTTP_HOST='testserver',
             secure=True,
         )
         self.assertEqual(response.status_code, 302)

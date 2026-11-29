@@ -37,6 +37,8 @@ class IdleSessionTimeoutMiddleware:
                 logout(request)
                 messages.info(request, 'You were logged out after 1 hour of inactivity. Please sign in again.')
 
+                if getattr(request, 'is_platform_host', False):
+                    return redirect('/login/')
                 if role_name == 'SHAREHOLDER' or request.path.startswith('/revenue'):
                     return redirect(f"{reverse('customers:landing')}#shareholder-login")
                 return redirect('core:admin_login')

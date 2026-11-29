@@ -7,11 +7,11 @@ Hard rule encoded here: subscriptions are activated only after confirmed
 payment success, never from the STK-push-initiation view or client-reported
 status.
 """
+import uuid
 from decimal import Decimal, ROUND_HALF_UP
 
-from decimal import Decimal
-
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 from apps.tenants.managers import TenantScopedManager
@@ -26,9 +26,15 @@ from apps.mikrotik.credentials import access_token_hash, new_access_token
 # business figure, not deployment config  change here if it's ever revised.
 SUBSCRIPTION_COST = Decimal('5500.00')
 
+
+def _new_platform_invoice_number():
+    return f'LI-{uuid.uuid4().hex[:16].upper()}'
+
+
 class Payment(TenantScopedModel):
     class Status(models.TextChoices):
         PENDING = 'PENDING', 'Pending'
+        VERIFYING = 'VERIFYING', 'Verifying'
         SUCCESS = 'SUCCESS', 'Success'
         FAILED = 'FAILED', 'Failed'
         CANCELLED = 'CANCELLED', 'Cancelled'
@@ -63,6 +69,8 @@ class Payment(TenantScopedModel):
     tenant_net_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     raw_callback_payload = models.JSONField(blank=True, null=True)
     access_token_hash = models.CharField(max_length=64, blank=True)
+    last_verification_at = models.DateTimeField(blank=True, null=True)
+    verification_attempts = models.PositiveSmallIntegerField(default=0)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -72,6 +80,16 @@ class Payment(TenantScopedModel):
     class Meta:
         db_table = 'billing_payment'
         indexes = [models.Index(fields=['status', 'created_at'])]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['mpesa_receipt_number'],
+                condition=(
+                    models.Q(mpesa_receipt_number__isnull=False)
+                    & ~models.Q(mpesa_receipt_number='')
+                ),
+                name='unique_payment_mpesa_receipt',
+            ),
+        ]
 
     def __str__(self):
         return f'{self.customer} - KSh {self.amount} ({self.status})'
@@ -83,10 +101,8 @@ class Payment(TenantScopedModel):
 
     def mark_success(self, receipt: str, transaction_time, raw_payload: dict):
         """
-        Idempotent by construction: called only from the callback handler,
-        guarded there by a select_for_update + status check so two
-        simultaneous callbacks for the same CheckoutRequestID can't both
-        pass (Section 10/32).
+        Called only after STK Query confirms the provider callback. The
+        verification service guards this transition with a row lock.
         """
         if self.status == self.Status.SUCCESS:
             return  # already processed  no-op, not an error
@@ -105,6 +121,37 @@ class Payment(TenantScopedModel):
         self.save(update_fields=['status', 'mpesa_receipt_number', 'transaction_timestamp',
                                   'raw_callback_payload', 'platform_commission_percent',
                                   'platform_commission_amount', 'tenant_net_amount', 'updated_at'])
+
+
+class PaymentCallbackAudit(models.Model):
+    class Outcome(models.TextChoices):
+        UNKNOWN_CHECKOUT = 'UNKNOWN_CHECKOUT', 'Unknown checkout'
+        INVALID_METADATA = 'INVALID_METADATA', 'Invalid callback metadata'
+        PAYMENT_MISMATCH = 'PAYMENT_MISMATCH', 'Amount or receipt mismatch'
+        RECEIPT_REUSED = 'RECEIPT_REUSED', 'Receipt already used'
+
+    payment = models.ForeignKey(
+        Payment,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='callback_audits',
+    )
+    checkout_request_hash = models.CharField(max_length=64, db_index=True)
+    payload_sha256 = models.CharField(max_length=64)
+    result_code = models.CharField(max_length=32)
+    outcome = models.CharField(max_length=32, choices=Outcome.choices)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        db_table = 'billing_paymentcallbackaudit'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['checkout_request_hash', 'payload_sha256', 'outcome'],
+                name='unique_payment_callback_audit_event',
+            ),
+        ]
+        ordering = ['-created_at']
 
 
 class TenantSettlement(TenantOwnedModel):
@@ -312,6 +359,194 @@ class Subscription(TenantScopedModel):
             customer.save(update_fields=['current_package', 'package_expiry', 'updated_at'])
 
         return new_sub
+
+
+class PlatformPlan(models.Model):
+    code = models.SlugField(max_length=50, unique=True)
+    name = models.CharField(max_length=100)
+    description = models.TextField(blank=True)
+    price = models.DecimalField(max_digits=10, decimal_places=2)
+    currency = models.CharField(max_length=3, default='KES')
+    interval_months = models.PositiveSmallIntegerField(default=1)
+    is_trial = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
+    max_routers = models.PositiveIntegerField(blank=True, null=True)
+    max_staff = models.PositiveIntegerField(blank=True, null=True)
+    max_customers = models.PositiveIntegerField(blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'billing_platformplan'
+        ordering = ['price', 'name']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['is_trial'],
+                condition=models.Q(is_trial=True),
+                name='unique_platform_trial_plan',
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        self.currency = self.currency.upper()
+        if self.is_trial and self.price != Decimal('0.00'):
+            errors['price'] = 'The trial plan must be free.'
+        elif not self.is_trial and self.price <= Decimal('0.00'):
+            errors['price'] = 'Paid plans must have a price greater than zero.'
+        if self.interval_months < 1:
+            errors['interval_months'] = 'The billing interval must be at least one month.'
+        if errors:
+            raise ValidationError(errors)
+
+    def __str__(self):
+        return f'{self.name} ({self.currency} {self.price})'
+
+
+class TenantSubscription(models.Model):
+    class Status(models.TextChoices):
+        TRIAL = 'TRIAL', 'Trial'
+        ACTIVE = 'ACTIVE', 'Active'
+        PAST_DUE = 'PAST_DUE', 'Past due'
+        SUSPENDED = 'SUSPENDED', 'Suspended'
+        CANCELLED = 'CANCELLED', 'Cancelled'
+        LEGACY = 'LEGACY', 'Legacy review'
+
+    tenant = models.OneToOneField(
+        'tenants.Tenant',
+        on_delete=models.PROTECT,
+        related_name='platform_subscription',
+    )
+    plan = models.ForeignKey(
+        PlatformPlan,
+        on_delete=models.PROTECT,
+        related_name='tenant_subscriptions',
+        blank=True,
+        null=True,
+    )
+    status = models.CharField(max_length=12, choices=Status.choices, db_index=True)
+    auto_renew = models.BooleanField(
+        default=False,
+        help_text='Automatic M-Pesa charging is not supported; tenant admins initiate each renewal.',
+    )
+    current_period_start = models.DateTimeField(blank=True, null=True)
+    current_period_end = models.DateTimeField(blank=True, null=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'billing_tenantsubscription'
+
+    def __str__(self):
+        return f'{self.tenant} platform subscription ({self.status})'
+
+
+class PlatformInvoice(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'PENDING', 'Pending'
+        PAID = 'PAID', 'Paid'
+        VOID = 'VOID', 'Void'
+
+    tenant = models.ForeignKey(
+        'tenants.Tenant',
+        on_delete=models.PROTECT,
+        related_name='platform_invoices',
+    )
+    subscription = models.ForeignKey(
+        TenantSubscription,
+        on_delete=models.PROTECT,
+        related_name='invoices',
+    )
+    plan = models.ForeignKey(PlatformPlan, on_delete=models.PROTECT, related_name='invoices')
+    invoice_number = models.CharField(
+        max_length=40,
+        unique=True,
+        default=_new_platform_invoice_number,
+    )
+    idempotency_key = models.CharField(max_length=200, unique=True)
+    period_start = models.DateTimeField()
+    period_end = models.DateTimeField()
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    currency = models.CharField(max_length=3)
+    due_at = models.DateTimeField()
+    status = models.CharField(max_length=8, choices=Status.choices, default=Status.PENDING, db_index=True)
+    paid_at = models.DateTimeField(blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'billing_platforminvoice'
+        ordering = ['-created_at']
+        indexes = [models.Index(fields=['tenant', 'status', 'created_at'])]
+
+    def __str__(self):
+        return f'{self.invoice_number} - {self.tenant}'
+
+
+class PlatformPayment(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'PENDING', 'Pending'
+        VERIFYING = 'VERIFYING', 'Awaiting Daraja verification'
+        PAID = 'PAID', 'Paid'
+        FAILED = 'FAILED', 'Failed'
+        REJECTED = 'REJECTED', 'Rejected'
+
+    invoice = models.ForeignKey(
+        PlatformInvoice,
+        on_delete=models.PROTECT,
+        related_name='payments',
+    )
+    phone_number = models.CharField(max_length=20)
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    checkout_request_id = models.CharField(max_length=64, unique=True, blank=True, null=True)
+    merchant_request_id = models.CharField(max_length=64, blank=True)
+    callback_result_code = models.CharField(max_length=16, blank=True)
+    callback_amount = models.DecimalField(max_digits=10, decimal_places=2, blank=True, null=True)
+    mpesa_receipt_number = models.CharField(max_length=32, unique=True, blank=True, null=True)
+    raw_callback_payload = models.JSONField(blank=True, null=True)
+    rejection_reason = models.CharField(max_length=255, blank=True)
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING, db_index=True)
+    verification_attempts = models.PositiveIntegerField(default=0)
+    last_verification_at = models.DateTimeField(blank=True, null=True)
+    verified_at = models.DateTimeField(blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'billing_platformpayment'
+        ordering = ['-created_at']
+        indexes = [models.Index(fields=['status', 'created_at'])]
+
+    def __str__(self):
+        return f'{self.invoice.invoice_number} - {self.amount} ({self.status})'
+
+
+class PlatformBillingNotice(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'PENDING', 'Pending'
+        SENT = 'SENT', 'Sent'
+        FAILED = 'FAILED', 'Failed'
+
+    subscription = models.ForeignKey(
+        TenantSubscription,
+        on_delete=models.PROTECT,
+        related_name='billing_notices',
+    )
+    idempotency_key = models.CharField(max_length=255, unique=True)
+    kind = models.CharField(max_length=24)
+    email = models.EmailField()
+    status = models.CharField(max_length=8, choices=Status.choices, default=Status.PENDING, db_index=True)
+    attempt_count = models.PositiveSmallIntegerField(default=0)
+    last_attempt_at = models.DateTimeField(blank=True, null=True)
+    sent_at = models.DateTimeField(blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'billing_platformbillingnotice'
+        ordering = ['created_at']
+
+    def __str__(self):
+        return f'{self.kind} notice for {self.subscription.tenant}'
 
 
 class Shareholder(TenantOwnedModel):

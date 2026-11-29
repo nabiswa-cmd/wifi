@@ -1,8 +1,10 @@
 from django.contrib.auth.decorators import login_required
+from django.core.files.storage import default_storage
 from django.shortcuts import render, redirect
 from django.contrib.auth import authenticate, login
 
 from apps.packages.models import InternetPackage
+from apps.core.rate_limits import is_rate_limited
 
 
 def landing(request):
@@ -16,6 +18,13 @@ def landing(request):
     this exact device by MAC once payment succeeds.
     """
     packages = InternetPackage.objects.filter(is_active=True).order_by('display_order')
+    from apps.core.models import CustomerPortalConfiguration
+    configuration = CustomerPortalConfiguration.objects.filter(
+        tenant=request.tenant,
+    ).first()
+    published_portal = dict(configuration.published_snapshot) if configuration else {}
+    logo_name = published_portal.pop('logo_name', '')
+    published_portal['logo_url'] = default_storage.url(logo_name) if logo_name else ''
     try:
         from apps.loyalty.models import LoyaltyConfig
         from apps.loyalty.services import plain_decimal
@@ -28,6 +37,7 @@ def landing(request):
         'loyalty_enabled': loyalty_enabled,
         'loyalty_ksh_per_point': loyalty_ksh_per_point,
         'packages': packages,
+        'published_portal': published_portal,
         'hotspot_mac': request.GET.get('mac', ''),
         'hotspot_link_login': request.GET.get('link', ''),
     })
@@ -35,6 +45,18 @@ def landing(request):
 
 def customer_login(request):
     if request.method == 'POST':
+        ip_limited = is_rate_limited(request, 'customer-login-ip', 60, 900)
+        identity_limited = is_rate_limited(
+            request,
+            'customer-login-identity',
+            10,
+            900,
+            subject=(request.POST.get('username') or '').strip().casefold(),
+        )
+        if ip_limited or identity_limited:
+            return render(request, 'customers/login.html', {
+                'error': 'Too many sign-in attempts. Try again in 15 minutes.',
+            }, status=429)
         user = authenticate(
             request,
             username=request.POST.get('username'),

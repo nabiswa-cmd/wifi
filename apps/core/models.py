@@ -6,9 +6,9 @@ AuditLog       - immutable record of admin actions (Section 25)
 Notification   - modular notification record (Section 26)
 """
 from decimal import Decimal
-
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 from apps.tenants.context import get_current_tenant
 from apps.tenants.models import TenantOwnedModel
@@ -74,6 +74,53 @@ class SystemSettings(TenantOwnedModel):
 
     def __str__(self):
         return self.business_name
+
+
+class CustomerPortalConfiguration(TenantOwnedModel):
+    class Layout(models.TextChoices):
+        CLASSIC = 'CLASSIC', 'Classic'
+        COMPACT = 'COMPACT', 'Compact'
+
+    draft_welcome_message = models.CharField(max_length=255, blank=True)
+    draft_payment_instructions = models.TextField(max_length=1000, blank=True)
+    draft_terms = models.TextField(max_length=3000, blank=True)
+    draft_support_phone = models.CharField(max_length=20, blank=True)
+    draft_support_email = models.EmailField(blank=True)
+    draft_support_info = models.TextField(max_length=1000, blank=True)
+    draft_primary_color = models.CharField(max_length=7, default='#0B5D58')
+    draft_layout = models.CharField(
+        max_length=8,
+        choices=Layout.choices,
+        default=Layout.CLASSIC,
+    )
+    draft_logo = models.ImageField(upload_to='tenant_portals/draft/', blank=True, null=True)
+    published_snapshot = models.JSONField(default=dict, blank=True)
+    published_at = models.DateTimeField(blank=True, null=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'core_customerportalconfiguration'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['tenant'],
+                name='unique_customer_portal_configuration_per_tenant',
+            ),
+        ]
+
+    def publish(self):
+        self.published_snapshot = {
+            'welcome_message': self.draft_welcome_message,
+            'payment_instructions': self.draft_payment_instructions,
+            'terms': self.draft_terms,
+            'support_phone': self.draft_support_phone,
+            'support_email': self.draft_support_email,
+            'support_info': self.draft_support_info,
+            'primary_color': self.draft_primary_color,
+            'layout': self.draft_layout,
+            'logo_name': self.draft_logo.name if self.draft_logo else '',
+        }
+        self.published_at = timezone.now()
+        self.save(update_fields=['published_snapshot', 'published_at', 'updated_at'])
 
 
 class AuditLog(TenantOwnedModel):

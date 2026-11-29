@@ -1,6 +1,6 @@
 import datetime as dt
 
-from django.test import TestCase, override_settings
+from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -9,6 +9,7 @@ from apps.customers.models import Customer
 from apps.mikrotik.models import (
     MikroTikJob, MikroTikProfile, MikroTikRadiusAccount, MikroTikRouter, MikroTikSetup,
 )
+from apps.mikrotik.services import connect_payment_device
 from apps.packages.models import InternetPackage
 from apps.tenants.context import tenant_context
 from apps.tenants.models import Tenant
@@ -74,7 +75,11 @@ class PPPoECredentialDeliveryTests(TestCase):
         self.assertEqual(pending.status_code, 200)
         self.assertFalse(pending.json()['credentials_ready'])
         self.assertNotIn('pppoe_password', pending.json())
+        self.assertFalse(MikroTikJob.objects.filter(
+            job_type=MikroTikJob.JobType.CREATE_PPPOE_SECRET,
+        ).exists())
 
+        self.assertIsNone(connect_payment_device(RequestFactory().get('/billing/status/'), payment))
         subscription.refresh_from_db()
         job = MikroTikJob.objects.get(job_type=MikroTikJob.JobType.CREATE_PPPOE_SECRET)
         self.assertEqual(job.payload['username'], subscription.mikrotik_username)
@@ -140,6 +145,17 @@ class PPPoECredentialDeliveryTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()['credentials_ready'])
+        self.assertFalse(MikroTikRadiusAccount.objects.filter(
+            router=self.router, subscription=subscription, is_enabled=True,
+        ).exists())
+
+        self.assertIsNone(connect_payment_device(RequestFactory().get('/billing/status/'), payment))
+        response = self.client.get(
+            reverse('billing:payment_status', args=[payment.pk]),
+            HTTP_HOST=self.tenant.primary_domain,
+            HTTP_AUTHORIZATION=f'Bearer {token}',
+        )
         self.assertTrue(response.json()['credentials_ready'])
         subscription.refresh_from_db()
         self.assertEqual(response.json()['pppoe_username'], subscription.mikrotik_username)

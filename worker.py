@@ -5,6 +5,8 @@ service on the VPS. It uses the same codebase and DATABASE_URL.
 
 Loops forever, calling the management commands on an interval:
   - expire_subscriptions  (every EXPIRY_INTERVAL_SECONDS)
+  - process_platform_subscriptions (every PLATFORM_BILLING_INTERVAL_SECONDS)
+  - process_customer_payments (every CUSTOMER_PAYMENT_INTERVAL_SECONDS)
   - sync_mikrotik         (every SYNC_INTERVAL_SECONDS)
   - purge_tenant_signup_verifications (every SIGNUP_CLEANUP_INTERVAL_SECONDS)
 """
@@ -21,10 +23,14 @@ from django.core.management import call_command  # noqa: E402
 EXPIRY_INTERVAL_SECONDS = int(os.environ.get('EXPIRY_INTERVAL_SECONDS', '60'))
 SYNC_INTERVAL_SECONDS = int(os.environ.get('SYNC_INTERVAL_SECONDS', '30'))
 SIGNUP_CLEANUP_INTERVAL_SECONDS = int(os.environ.get('SIGNUP_CLEANUP_INTERVAL_SECONDS', '3600'))
+PLATFORM_BILLING_INTERVAL_SECONDS = int(os.environ.get('PLATFORM_BILLING_INTERVAL_SECONDS', '60'))
+CUSTOMER_PAYMENT_INTERVAL_SECONDS = int(os.environ.get('CUSTOMER_PAYMENT_INTERVAL_SECONDS', '10'))
 
 
 def main():
     last_expiry = 0.0
+    last_platform_billing = 0.0
+    last_customer_payments = 0.0
     last_sync = 0.0
     last_signup_cleanup = 0.0
     print('Worker started.', flush=True)
@@ -36,6 +42,20 @@ def main():
             except Exception as exc:  # noqa: BLE001 - keep the loop alive no matter what
                 print(f'expire_subscriptions failed: {exc}', flush=True)
             last_expiry = now
+
+        if now - last_platform_billing >= PLATFORM_BILLING_INTERVAL_SECONDS:
+            try:
+                call_command('process_platform_subscriptions')
+            except Exception as exc:  # noqa: BLE001
+                print(f'process_platform_subscriptions failed: {exc}', flush=True)
+            last_platform_billing = now
+
+        if now - last_customer_payments >= CUSTOMER_PAYMENT_INTERVAL_SECONDS:
+            try:
+                call_command('process_customer_payments')
+            except Exception as exc:  # noqa: BLE001
+                print(f'process_customer_payments failed: {exc}', flush=True)
+            last_customer_payments = now
 
         if now - last_sync >= SYNC_INTERVAL_SECONDS:
             try:

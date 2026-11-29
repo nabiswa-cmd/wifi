@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Platform administration{% endblock %} · LOGICISP</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #17212b; background: #f3f6f8; }
+    body { margin: 0; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem 5vw; color: white; background: #14283e; }
+    header a { color: white; }
+    nav { display: flex; flex-wrap: wrap; gap: 1rem; padding: .8rem 5vw; background: #fff; border-bottom: 1px solid #dce3e8; }
+    main { max-width: 1100px; margin: 2rem auto; padding: 0 1rem; }
+    section, .panel { margin: 1rem 0; padding: 1rem; border: 1px solid #dce3e8; border-radius: .6rem; background: white; }
+    table { width: 100%; border-collapse: collapse; background: white; }
+    th, td { padding: .7rem; border-bottom: 1px solid #e6ebef; text-align: left; }
+    label { display: block; margin: .7rem 0 .25rem; font-weight: 600; }
+    input, select, textarea, button { max-width: 100%; padding: .6rem .75rem; font: inherit; }
+    button, .button { border: 0; border-radius: .35rem; color: white; background: #176b87; cursor: pointer; }
+    a { color: #125c7a; }
+    .error { color: #9d1c1c; }
+    .muted { color: #5d6b77; }
+    .danger { background: #9d1c1c; }
+    @media (max-width: 640px) { header { align-items: flex-start; flex-direction: column; } table { display: block; overflow-x: auto; } }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>LOGICISP Platform</strong>
+    {% if request.user.is_authenticated %}
+      <span>{{ request.user.get_username }} · {{ request.platform_staff.get_role_display }}</span>
+    {% endif %}
+  </header>
+  {% if request.user.is_authenticated %}
+    <nav aria-label="Platform navigation">
+      <a href="{% url 'platform:dashboard' %}">Tenants</a>
+      {% if request.platform_staff.role == 'OWNER' or request.platform_staff.role == 'OPERATIONS' %}
+        <a href="{% url 'platform:feature_flags' %}">Feature flags</a>
+      {% endif %}
+      {% if request.platform_staff.role == 'OWNER' or request.platform_staff.role == 'OPERATIONS' %}
+        <a href="{% url 'platform:audit_events' %}">Audit log</a>
+      {% endif %}
+      {% if request.user.is_superuser %}<a href="/django-admin/">Django admin</a>{% endif %}
+      <form method="post" action="{% url 'platform:logout' %}">
+        {% csrf_token %}<button type="submit">Sign out</button>
+      </form>
+    </nav>
+  {% endif %}
+  <main>
+    {% if request.platform_access_grant %}
+      <section aria-label="Read-only support access">
+        <strong>Read-only support access:</strong>
+        {{ request.platform_access_grant.tenant.name }} ·
+        expires {{ request.platform_access_grant.expires_at }}
+        <form method="post" action="{% url 'platform:stop_access' %}">
+          {% csrf_token %}<button class="danger" type="submit">End support access</button>
+        </form>
+      </section>
+    {% endif %}
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

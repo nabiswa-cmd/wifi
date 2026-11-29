@@ -5,11 +5,13 @@ from django.utils import timezone
 from django.utils.html import format_html
 
 from apps.mikrotik.services import connect_payment_device
-from apps.tenants.models import TenantPayoutProfile
+from apps.tenants.models import Tenant, TenantPayoutProfile
 from .forms import TenantSettlementAdminForm
 from .models import (
     EarningsAdjustment, EarningsPeriod, Payment, ShareIncreaseRequest, Shareholder,
-    ShareholderPayout, Subscription, TenantSettlement, WithdrawalRequest,
+    PlatformBillingNotice, PlatformInvoice, PlatformPayment, PlatformPlan,
+    PaymentCallbackAudit, ShareholderPayout, Subscription, TenantSettlement,
+    TenantSubscription, WithdrawalRequest,
 )
 from .settlements import tenant_settlement_summary
 
@@ -67,6 +69,7 @@ class PaymentAdmin(admin.ModelAdmin):
     list_filter = ('status', 'package')
     search_fields = ('phone_number', 'checkout_request_id', 'mpesa_receipt_number', 'customer__full_name')
     readonly_fields = ('checkout_request_id', 'merchant_request_id', 'raw_callback_payload')
+
     inlines = [SubscriptionInline]
     actions = ['reconnect_selected']
 
@@ -106,11 +109,155 @@ class PaymentAdmin(admin.ModelAdmin):
             self.message_user(request, 'Skipped: ' + '; '.join(skipped), level='WARNING')
 
 
+@admin.register(PaymentCallbackAudit)
+class PaymentCallbackAuditAdmin(admin.ModelAdmin):
+    list_display = ('outcome', 'result_code', 'payment_id', 'created_at')
+    list_filter = ('outcome', 'created_at')
+    search_fields = ('checkout_request_hash', 'payload_sha256')
+    readonly_fields = (
+        'payment', 'checkout_request_hash', 'payload_sha256',
+        'result_code', 'outcome', 'created_at',
+    )
+
+    def has_view_permission(self, request, obj=None):
+        return True
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(Subscription)
 class SubscriptionAdmin(admin.ModelAdmin):
     list_display = ('customer', 'package', 'status', 'activation_source', 'activation_time', 'expiry_time')
     list_filter = ('status', 'activation_source')
     search_fields = ('customer__full_name', 'customer__phone_number')
+
+
+@admin.register(PlatformPlan)
+class PlatformPlanAdmin(admin.ModelAdmin):
+    list_display = ('name', 'code', 'price', 'currency', 'interval_months', 'is_trial', 'is_active')
+    list_filter = ('is_active', 'is_trial', 'currency')
+    search_fields = ('name', 'code')
+
+    def has_module_permission(self, request):
+        return request.user.is_superuser
+
+    def has_add_permission(self, request):
+        return request.user.is_superuser
+
+    def has_change_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_delete_permission(self, request, obj=None):
+        return request.user.is_superuser and not (obj and obj.is_trial)
+
+    def get_readonly_fields(self, request, obj=None):
+        if obj:
+            fields = ['code', 'is_trial']
+            if obj.is_trial:
+                fields.append('is_active')
+            return tuple(fields)
+        return ()
+
+
+@admin.register(TenantSubscription)
+class TenantSubscriptionAdmin(admin.ModelAdmin):
+    list_display = ('tenant', 'plan', 'status', 'current_period_end', 'auto_renew')
+    list_filter = ('status', 'plan')
+    search_fields = ('tenant__name', 'tenant__slug')
+    readonly_fields = ('auto_renew',)
+
+    def has_module_permission(self, request):
+        return request.user.is_superuser
+
+    def has_add_permission(self, request):
+        return request.user.is_superuser
+
+    def has_change_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        if obj.status == TenantSubscription.Status.TRIAL:
+            obj.tenant.status = Tenant.Status.TRIAL
+            obj.tenant.trial_ends_at = obj.current_period_end
+            obj.tenant.save(update_fields=['status', 'trial_ends_at', 'updated_at'])
+        elif obj.status == TenantSubscription.Status.ACTIVE:
+            obj.tenant.status = Tenant.Status.ACTIVE
+            obj.tenant.trial_ends_at = None
+            obj.tenant.save(update_fields=['status', 'trial_ends_at', 'updated_at'])
+        elif obj.status == TenantSubscription.Status.SUSPENDED:
+            obj.tenant.status = Tenant.Status.SUSPENDED
+            obj.tenant.save(update_fields=['status', 'updated_at'])
+
+
+@admin.register(PlatformInvoice)
+class PlatformInvoiceAdmin(admin.ModelAdmin):
+    list_display = ('invoice_number', 'tenant', 'plan', 'amount', 'currency', 'status', 'created_at')
+    list_filter = ('status', 'currency', 'plan')
+    search_fields = ('invoice_number', 'tenant__name', 'tenant__slug')
+    readonly_fields = tuple(field.name for field in PlatformInvoice._meta.fields)
+
+    def has_module_permission(self, request):
+        return request.user.is_superuser
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(PlatformPayment)
+class PlatformPaymentAdmin(admin.ModelAdmin):
+    list_display = ('invoice', 'phone_number', 'amount', 'status', 'mpesa_receipt_number', 'created_at')
+    list_filter = ('status', 'created_at')
+    search_fields = ('invoice__invoice_number', 'checkout_request_id', 'mpesa_receipt_number')
+    readonly_fields = tuple(field.name for field in PlatformPayment._meta.fields)
+
+    def has_module_permission(self, request):
+        return request.user.is_superuser
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(PlatformBillingNotice)
+class PlatformBillingNoticeAdmin(admin.ModelAdmin):
+    list_display = ('subscription', 'kind', 'email', 'status', 'attempt_count', 'sent_at')
+    list_filter = ('kind', 'status')
+    search_fields = ('subscription__tenant__name', 'email')
+    readonly_fields = tuple(field.name for field in PlatformBillingNotice._meta.fields)
+
+    def has_module_permission(self, request):
+        return request.user.is_superuser
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(Shareholder)

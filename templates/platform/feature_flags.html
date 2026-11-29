@@ -1,0 +1,61 @@
+{% extends "platform/base.html" %}
+{% block title %}Feature flags{% endblock %}
+{% block content %}
+  <h1>Feature flags</h1>
+  <p>Tenant overrides take precedence over each global default. Unknown flags are disabled.</p>
+  {% for flag in flags %}
+    <section>
+      <h2>{{ flag.key }}</h2>
+      <p>{{ flag.description }}</p>
+      <form method="post" action="{% url 'platform:update_feature_flag' flag.pk %}">
+        {% csrf_token %}
+        <label for="global-{{ flag.pk }}">Global default</label>
+        <select id="global-{{ flag.pk }}" name="default_enabled">
+          <option value="true" {% if flag.default_enabled %}selected{% endif %}>Enabled</option>
+          <option value="false" {% if not flag.default_enabled %}selected{% endif %}>Disabled</option>
+        </select>
+        <button type="submit">Save global default</button>
+      </form>
+      <h3>Tenant overrides</h3>
+      <table>
+        <thead><tr><th>Tenant</th><th>Override</th><th>Action</th></tr></thead>
+        <tbody>
+        {% for override in flag.tenant_overrides.all %}
+          <tr>
+            <td>{{ override.tenant.name }}</td>
+            <td>{% if override.enabled %}Enabled{% else %}Disabled{% endif %}</td>
+            <td>
+              <form method="post" action="{% url 'platform:reset_tenant_feature' flag.pk override.tenant_id %}">
+                {% csrf_token %}
+                <button type="submit">Use global default</button>
+              </form>
+              <form method="post" action="{% url 'platform:update_tenant_feature' flag.pk %}">
+                {% csrf_token %}
+                <input type="hidden" name="tenant_id" value="{{ override.tenant_id }}">
+                <input type="hidden" name="enabled" value="{% if override.enabled %}false{% else %}true{% endif %}">
+                <button type="submit">Set {% if override.enabled %}disabled{% else %}enabled{% endif %}</button>
+              </form>
+            </td>
+          </tr>
+        {% empty %}
+          <tr><td colspan="3">No tenant overrides.</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      <form method="post" action="{% url 'platform:update_tenant_feature' flag.pk %}">
+        {% csrf_token %}
+        <label for="tenant-{{ flag.pk }}">Add or change tenant override</label>
+        <select id="tenant-{{ flag.pk }}" name="tenant_id" required>
+          {% for tenant in tenants %}<option value="{{ tenant.pk }}">{{ tenant.name }}</option>{% endfor %}
+        </select>
+        <select name="enabled">
+          <option value="true">Enabled</option>
+          <option value="false">Disabled</option>
+        </select>
+        <button type="submit">Save tenant override</button>
+      </form>
+    </section>
+  {% empty %}
+    <p>No feature flags have been configured.</p>
+  {% endfor %}
+{% endblock %}

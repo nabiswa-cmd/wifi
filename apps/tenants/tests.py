@@ -13,12 +13,13 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import Role, StaffProfile, User
-from apps.billing.models import EarningsPeriod, Payment
+from apps.billing.models import EarningsPeriod, Payment, TenantSubscription
 from apps.core.finance import wallet_summary
 from apps.customers.models import Customer
 from apps.loyalty.models import LoyaltyConfig, PointsLedger
 from apps.mikrotik.models import InternetSession, MikroTikJob, MikroTikRouter
 from apps.packages.models import InternetPackage, PackageProfile
+from apps.platform.test_utils import login_as_platform_owner
 from apps.vouchers.models import Voucher, VoucherBatch
 
 from .context import tenant_context
@@ -265,6 +266,8 @@ class TenantMembershipTests(TestCase):
         PLATFORM_BASE_DOMAIN='logicisp.test',
         PLATFORM_DEFAULT_TENANT_SLUG='logic-isp',
         ALLOWED_HOSTS=['logicisp.test', '.logicisp.test', 'testserver'],
+        ROOT_URLCONF='config.platform_urls',
+        PLATFORM_ADMIN_HOST='testserver',
     )
     def test_platform_admin_can_create_tenant_and_initial_admin(self):
         admin_role = Role.objects.get(name=Role.RoleName.ADMIN)
@@ -273,7 +276,7 @@ class TenantMembershipTests(TestCase):
             username='platform-admin', password='test-password', email='platform@example.test',
         )
         client = Client()
-        client.force_login(platform_admin)
+        login_as_platform_owner(client, platform_admin)
 
         response = client.post(
             reverse('admin:tenants_tenant_add'),
@@ -285,6 +288,7 @@ class TenantMembershipTests(TestCase):
                 'currency': 'KES',
                 'timezone': 'Africa/Nairobi',
                 'status': Tenant.Status.TRIAL,
+                'platform_commission_percent': '5.00',
                 'trial_ends_at_0': '',
                 'trial_ends_at_1': '',
                 'memberships-TOTAL_FORMS': '1',
@@ -296,7 +300,7 @@ class TenantMembershipTests(TestCase):
                 'memberships-0-role': str(admin_role.pk),
                 'memberships-0-is_active': 'on',
             },
-            HTTP_HOST='logicisp.test',
+            HTTP_HOST='testserver',
             secure=True,
         )
 
@@ -308,10 +312,10 @@ class TenantMembershipTests(TestCase):
         self.assertTrue(membership.role.has_permission('manage_customers'))
         self.assertTrue(membership.role.has_permission('manage_packages'))
         change_url = reverse('admin:tenants_tenantmembership_change', args=[membership.pk])
-        response = client.post(change_url, {}, HTTP_HOST='logicisp.test', secure=True)
+        response = client.post(change_url, {}, HTTP_HOST='testserver', secure=True)
         self.assertEqual(response.status_code, 403)
         delete_url = reverse('admin:tenants_tenantmembership_delete', args=[membership.pk])
-        response = client.get(delete_url, HTTP_HOST='logicisp.test', secure=True)
+        response = client.get(delete_url, HTTP_HOST='testserver', secure=True)
         self.assertEqual(response.status_code, 403)
         owner.refresh_from_db()
         self.assertTrue(owner.is_staff_account)
@@ -413,6 +417,13 @@ class TenantSignupTests(TestCase):
         owner = User.objects.get(email='owner@example.test')
         self.assertEqual(tenant.primary_domain, 'new-example-isp.logicisp.test')
         self.assertEqual(tenant.status, Tenant.Status.TRIAL)
+        subscription = TenantSubscription.objects.get(tenant=tenant)
+        self.assertEqual(subscription.status, TenantSubscription.Status.TRIAL)
+        self.assertEqual(subscription.current_period_end, tenant.trial_ends_at)
+        self.assertEqual(
+            subscription.current_period_end - subscription.current_period_start,
+            timedelta(days=1),
+        )
         self.assertTrue(owner.is_staff_account)
         self.assertTrue(owner.check_password('Strong-test-password-9!'))
         self.assertEqual(
@@ -599,6 +610,11 @@ class TenantSignupTests(TestCase):
         tenant = Tenant.objects.get(slug='one-tap-isp')
         owner = User.objects.get(email='one-tap-owner@example.test')
         self.assertEqual(tenant.status, Tenant.Status.TRIAL)
+        self.assertEqual(
+            TenantSubscription.objects.get(tenant=tenant).status,
+            TenantSubscription.Status.TRIAL,
+        )
+        self.assertIsNotNone(tenant.trial_ends_at)
         self.assertTrue(owner.is_staff_account)
         self.assertFalse(owner.has_usable_password())
         self.assertEqual(

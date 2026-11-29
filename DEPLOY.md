@@ -19,6 +19,14 @@ Let's Encrypt challenge does not issue certificates for `*.example.com`.
 Use your DNS provider's Certbot plugin/API, or another trusted DNS-01
 client. Include both `example.com` and `*.example.com` in the certificate.
 
+The supplied tenant routing and Nginx configuration support the platform
+domain and its wildcard subdomains only. A tenant's custom domain is not
+self-service: adding a database domain alone is insufficient. It also needs
+DNS pointing to this VPS, a certificate covering that hostname, matching
+Nginx `server_name`, and updates to Django `ALLOWED_HOSTS` and
+`CSRF_TRUSTED_ORIGINS`. Do not advertise custom-domain onboarding until that
+operator-managed workflow is configured and tested.
+
 ## 2. Install services and create the database
 
 Install Python, PostgreSQL, Nginx, and the PostgreSQL build dependencies:
@@ -26,7 +34,8 @@ Install Python, PostgreSQL, Nginx, and the PostgreSQL build dependencies:
 ```bash
 sudo apt update
 sudo apt install -y git python3-venv python3-dev build-essential libpq-dev \
-  postgresql nginx
+  postgresql redis-server nginx
+sudo systemctl enable --now redis-server
 sudo -u postgres psql
 ```
 
@@ -82,11 +91,16 @@ MIKROTIK_V6_IPSEC_SECRET=generate-a-separate-long-random-secret
 DJANGO_DEBUG=False
 PLATFORM_BASE_DOMAIN=example.com
 PLATFORM_DEFAULT_TENANT_SLUG=logic-isp
+PLATFORM_ADMIN_HOST=admin.example.com
+PLATFORM_TOTP_ENCRYPTION_KEY=generate-a-stable-random-encryption-secret
 ALLOWED_HOSTS=example.com,.example.com
 CSRF_TRUSTED_ORIGINS=https://example.com,https://*.example.com
 DATABASE_URL=postgres://logicisp:URL_ENCODED_PASSWORD@127.0.0.1:5432/logicisp
 DATABASE_SSL_REQUIRE=False
 SECURE_SSL_REDIRECT=True
+SECURE_HSTS_SECONDS=31536000
+SECURE_HSTS_INCLUDE_SUBDOMAINS=True
+REDIS_URL=redis://127.0.0.1:6379/0
 DEFAULT_TIMEZONE=Africa/Nairobi
 EMAIL_HOST=smtp.gmail.com
 EMAIL_PORT=587
@@ -102,9 +116,18 @@ Generate secret values with
 `python -c "import secrets; print(secrets.token_urlsafe(50))"`. URL-encode
 reserved characters in the PostgreSQL password. Keep
 `DJANGO_SECRET_KEY`, `DARAJA_CREDENTIALS_KEY`, and
-`MIKROTIK_CREDENTIALS_KEY` stable across releases. Changing the Daraja key
+`MIKROTIK_CREDENTIALS_KEY` stable across releases. Also keep
+`PLATFORM_TOTP_ENCRYPTION_KEY` stable after platform staff enroll. Changing
+the Daraja key
 prevents the application from decrypting saved tenant credentials; changing
-the MikroTik key affects derived PPPoE subscriber passwords.
+the MikroTik key affects derived PPPoE subscriber passwords. Changing the
+platform TOTP key prevents staff from verifying their enrolled authenticator.
+When `DJANGO_DEBUG=False`, Django startup now rejects the development secret,
+SQLite/missing database URL, wildcard/empty hosts, missing HTTPS CSRF origins,
+reused encryption keys, and disabled HTTPS/cookie protections.
+Redis is required for cross-process live usage updates and throttling. Keep it
+bound to localhost or a private network; do not expose port 6379 publicly.
+Production also requires HSTS for one year and its subdomains.
 
 The current customer STK flow continues to collect into the shared
 LogicISPWallet Daraja account. Configure its `MPESA_ENV`, `MPESA_CONSUMER_KEY`,
@@ -329,11 +352,15 @@ cd /srv/logicisp
 sudo -u logicisp sh -c 'set -a; . /etc/logicisp/logicisp.env; set +a; venv/bin/python manage.py migrate'
 sudo -u logicisp sh -c 'set -a; . /etc/logicisp/logicisp.env; set +a; venv/bin/python manage.py collectstatic --noinput'
 sudo -u logicisp sh -c 'set -a; . /etc/logicisp/logicisp.env; set +a; venv/bin/python manage.py createsuperuser'
+sudo -u logicisp sh -c 'set -a; . /etc/logicisp/logicisp.env; set +a; venv/bin/python manage.py provision_platform_staff <superuser-username>'
 ```
 
 The initial `logic-isp` tenant is created by the tenant migration. Log into
-`https://example.com/django-admin/` using the superuser for platform
-administration. ISP owners can register at `https://example.com/signup/` with
+`https://admin.example.com/login/` with the provisioned platform superuser.
+Enroll and verify an authenticator code before opening
+`https://admin.example.com/django-admin/`. The platform host is exact-match
+configured and must resolve through DNS and TLS. ISP owners can register at
+`https://example.com/signup/` with
 email verification or Google. A verified signup creates a trial tenant and its
 initial Admin membership, then opens that tenant's
 `https://tenant-slug.example.com/admin-portal/` dashboard. Google OAuth uses
@@ -341,6 +368,23 @@ the exact callback URL `https://example.com/signup/google/callback/`; register
 it in the Google OAuth client. The email SMTP settings above are required for
 OTP and welcome emails. Keep the session cookie domain on the platform's
 wildcard subdomains (the default follows `PLATFORM_BASE_DOMAIN`).
+
+New signup includes a one-day platform trial. Existing tenants are migrated
+into a `Legacy review` subscription state without changing their current
+tenant status; review and assign them a plan from Django Admin before applying
+new billing enforcement. Add paid plans in **Billing → Platform plans** and
+assign existing tenants under **Billing → Tenant subscriptions**. The tenant
+owner can review invoices and renew at
+`https://tenant-slug.example.com/admin-portal/billing/`. Subscription STK
+payments use the platform Daraja credentials already configured on the VPS;
+tenant owners do not need `.env` access. Only positive whole-number KES plans
+are offered for M-Pesa checkout.
+
+The existing worker runs platform reminder/expiry processing and Daraja STK
+query reconciliation every 60 seconds by default. Configure a public HTTPS
+tenant domain and SMTP before relying on billing callbacks or email reminders.
+The callback handler does not treat an STK prompt or callback alone as paid:
+it checks callback amount/receipt and waits for STK Query verification.
 
 For Gmail SMTP, use a Google App Password (not the account's normal password)
 and set `DEFAULT_FROM_EMAIL` to an address permitted by that mailbox. Configure
@@ -362,21 +406,34 @@ With `PLATFORM_BASE_DOMAIN` configured, STK requests send their callback to
 the same tenant hostname that initiated payment, so the callback is resolved
 inside that tenant's data scope.
 
+Tenant administrators can customize the customer captive portal at
+`https://tenant-slug.example.com/admin-portal/portal/`. Changes remain drafts
+until explicitly published; the public page continues to show the last
+published version. User-uploaded logos are re-encoded and stored under the
+configured media storage, so production media serving must remain restricted
+to the configured web-server/storage path.
+
 ## 4. Install systemd services
 
-Copy the included unit files and enable the web and background worker:
+Copy the included unit files and enable the WSGI web service, ASGI WebSocket
+service, and background worker:
 
 ```bash
 sudo cp deploy/logicisp-web.service /etc/systemd/system/
+sudo cp deploy/logicisp-asgi.service /etc/systemd/system/
 sudo cp deploy/logicisp-worker.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now logicisp-web logicisp-worker
-sudo systemctl status logicisp-web logicisp-worker
+sudo systemctl enable --now logicisp-web logicisp-asgi logicisp-worker
+sudo systemctl status logicisp-web logicisp-asgi logicisp-worker redis-server
 ```
 
 The web unit binds Gunicorn only to `127.0.0.1:8000`. The worker runs
-subscription expiry and MikroTik synchronization commands independently of
-web requests. Inspect logs with:
+subscription expiry, platform subscription billing, customer-payment STK
+Query verification/provisioning, and MikroTik synchronization independently
+of web requests. Customer M-Pesa payments remain in verification until the
+worker confirms their checkout; keep this service running for purchases to
+complete. Its customer-payment polling interval defaults to 10 seconds, with
+each checkout queried no more often than every 30 seconds. Inspect logs with:
 
 ```bash
 sudo journalctl -u logicisp-web -u logicisp-worker -f
@@ -416,7 +473,26 @@ sudo systemctl is-active logicisp-web logicisp-worker nginx postgresql
 
 ## 6. Backups and operations
 
-- Back up PostgreSQL and `/srv/logicisp/media` off the VPS, and test restores.
+- Back up PostgreSQL and `/srv/logicisp/media` off the VPS on a scheduled
+  basis. Encrypt the backup destination and keep it separate from the VPS.
+- Test each backup set in an isolated restore environment, never over the
+  production database or media directory:
+
+  ```bash
+  pg_dump --format=custom --file=/secure-backup/logicisp.dump logicisp
+  tar --create --gzip --file=/secure-backup/logicisp-media.tar.gz \
+    --directory=/srv/logicisp media
+  sudo -u postgres createdb --owner=logicisp logicisp_restore_test
+  pg_restore --no-owner --dbname=logicisp_restore_test \
+    /secure-backup/logicisp.dump
+  mkdir -p /tmp/logicisp-media-restore
+  tar --extract --gzip --file=/secure-backup/logicisp-media.tar.gz \
+    --directory=/tmp/logicisp-media-restore
+  ```
+
+  Verify expected rows and that representative uploaded files can be read
+  from the temporary restore paths. Record the restore date and duration.
+  Remove the isolated test database and temporary media only after review.
 - Keep the OS, Python dependencies, Nginx, and PostgreSQL updated.
 - Review logs and configure monitoring for both systemd services.
 - Restrict admin access and SSH; use strong, unique passwords and MFA where

@@ -1,0 +1,29 @@
+{% extends "platform/base.html" %}
+{% block title %}Tenants{% endblock %}
+{% block content %}
+  <h1>Tenant administration</h1>
+  <section>
+    <form method="get">
+      <label for="q">Find a tenant</label>
+      <input id="q" name="q" value="{{ query }}" placeholder="Name, slug, or domain">
+      <button type="submit">Search</button>
+    </form>
+  </section>
+  <section>
+    <table>
+      <thead><tr><th>Tenant</th><th>Domain</th><th>Status</th><th>Created</th></tr></thead>
+      <tbody>
+      {% for tenant in tenants %}
+        <tr>
+          <td><a href="{% url 'platform:tenant_detail' tenant.pk %}">{{ tenant.name }}</a></td>
+          <td>{{ tenant.primary_domain|default:tenant.slug }}</td>
+          <td>{{ tenant.get_status_display }}</td>
+          <td>{{ tenant.created_at }}</td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="4">No tenants found.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </section>
+{% endblock %}

@@ -11,13 +11,13 @@ Two levels of trust:
 """
 from urllib.parse import urlencode
 
-from django.core.cache import cache
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.billing.utils import normalize_phone_number
+from apps.core.rate_limits import is_rate_limited
 from apps.customers.models import Customer
 
 from . import services
@@ -27,16 +27,7 @@ SESSION_KEY = 'loyalty'
 
 
 def _throttled(request, bucket, limit, seconds):
-    """Best-effort rate limit per client IP (in-memory cache, so per server process)."""
-    ip = (request.META.get('HTTP_X_FORWARDED_FOR', '').split(',')[0].strip() or request.META.get('REMOTE_ADDR', ''))
-    key = f'loyalty:{bucket}:{ip}'
-    if cache.add(key, 1, seconds):
-        return False
-    try:
-        return cache.incr(key) > limit
-    except ValueError:
-        cache.set(key, 1, seconds)
-        return False
+    return is_rate_limited(request, f'loyalty-{bucket}', limit, seconds)
 
 
 def _state(request):

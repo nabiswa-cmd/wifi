@@ -4,6 +4,40 @@
 {% block admin_content %}
 <div class="card" style="margin-bottom:12px;">
   <h2 style="margin:0; font-family:'Tangerine',cursive; font-size:2rem; font-weight:400;">{{ greeting }}, {{ display_name }} 👋</h2>
+  {% if tenant_subscription %}
+    <p style="margin:8px 0 0;">
+      Plan: <strong>{{ tenant_subscription.plan.name|default:tenant_subscription.get_status_display }}</strong>
+      {% if tenant_subscription.plan.is_trial and trial_hours_remaining is not None %}
+        &middot; Trial {% if trial_hours_remaining %}ends in {{ trial_hours_remaining }} hour{{ trial_hours_remaining|pluralize }}{% else %}has ended{% endif %}
+      {% endif %}
+    </p>
+  {% endif %}
+</div>
+
+<h4 class="tile-section">Routers</h4>
+<div class="tile-grid">
+  {% include "core/_stat_tile.html" with icon="bi-router-fill" tone="blue" label="Online Routers" value=routers_online %}
+  {% include "core/_stat_tile.html" with icon="bi-router" tone="amber" label="Configured Routers" value=routers_total %}
+</div>
+<div class="card" style="margin-bottom:12px;">
+  <h3>Router health</h3>
+  {% if router_health %}
+    <div style="display:grid;gap:8px;">
+      {% for item in router_health %}
+        <div style="display:flex;justify-content:space-between;gap:12px;align-items:center;">
+          <strong>{{ item.router.name }}</strong>
+          <span>
+            {% if item.connected %}<span class="status-badge status-success">{{ item.state }}</span>
+            {% elif item.state == "Offline" %}<span class="status-badge status-danger">{{ item.state }}</span>
+            {% else %}<span class="status-badge">{{ item.state }}</span>{% endif %}
+            <small>{{ item.detail }}{% if item.signal_age_seconds is not None %} &middot; {{ item.signal_source }} signal {{ item.signal_age_seconds }}s ago{% endif %}</small>
+          </span>
+        </div>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p>No active routers configured.</p>
+  {% endif %}
 </div>
 
 <h4 class="tile-section">Customers</h4>
@@ -15,6 +49,19 @@
   {% include "core/_stat_tile.html" with icon="bi-person-x-fill" tone="red" label="Expired Customers" value=expired_customers href=tile_links.customers_expired %}
   {% include "core/_stat_tile.html" with icon="bi-clock-history" tone="amber" label="Lapsed Customers" value=lapsed_customers href=tile_links.customers_lapsed %}
   {% include "core/_stat_tile.html" with icon="bi-wifi-off" tone="red" label="Paid, not connected" value=unconnected_paid href=tile_links.connections_unconnected %}
+</div>
+
+<div class="card" id="live-usage" data-snapshot-url="{% url 'core:live_usage' %}" style="margin-bottom:12px;">
+  <h3>Live session usage</h3>
+  <p id="live-usage-status" role="status">Connecting to usage updates…</p>
+  <div style="overflow-x:auto;">
+    <table style="width:100%;border-collapse:collapse;">
+      <thead>
+        <tr><th scope="col">Router</th><th scope="col">User</th><th scope="col">Upload</th><th scope="col">Download</th><th scope="col">Totals</th></tr>
+      </thead>
+      <tbody id="live-usage-rows"></tbody>
+    </table>
+  </div>
 </div>
 
 <h4 class="tile-section">Today</h4>
@@ -42,6 +89,31 @@
 <div class="card" style="margin-top:12px;">
   <h3>Monthly revenue</h3>
   <div class="chart-box"><canvas id="monthlyChart"></canvas></div>
+</div>
+
+<div class="grid" style="margin-top:12px;">
+  <div class="card">
+    <h3>Recent payments</h3>
+    {% for payment in recent_payments %}
+      <div style="display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--color-border);">
+        <span>{{ payment.customer.full_name|default:payment.customer.phone_number }}<br><small>{{ payment.package.name }} &middot; {{ payment.created_at|date:"d M, H:i" }}</small></span>
+        <span>{{ branding.currency }} {{ payment.amount }}<br><small>{{ payment.get_status_display }}</small></span>
+      </div>
+    {% empty %}
+      <p>No payments yet.</p>
+    {% endfor %}
+  </div>
+  <div class="card">
+    <h3>Recent customers</h3>
+    {% for customer in recent_customers %}
+      <div style="padding:8px 0;border-bottom:1px solid var(--color-border);">
+        <strong>{{ customer.full_name|default:customer.phone_number }}</strong>
+        <small style="display:block;">{{ customer.phone_number }} &middot; {{ customer.created_at|date:"d M, H:i" }}</small>
+      </div>
+    {% empty %}
+      <p>No customers yet.</p>
+    {% endfor %}
+  </div>
 </div>
 
 {{ chart_labels|json_script:"chart-labels" }}
@@ -124,5 +196,108 @@
       plugins: { legend: { labels: { color: textColor } } },
     },
   });
+
+  (() => {
+    const panel = document.getElementById('live-usage');
+    const rows = document.getElementById('live-usage-rows');
+    const status = document.getElementById('live-usage-status');
+    const sessions = new Map();
+    let pollTimer = null;
+    let reconnectTimer = null;
+
+    const formatRate = (bps) => {
+      if (bps >= 1000000) return `${(bps / 1000000).toFixed(1)} Mbps`;
+      if (bps >= 1000) return `${(bps / 1000).toFixed(1)} Kbps`;
+      return `${bps} bps`;
+    };
+    const formatBytes = (bytes) => `${(bytes / 1048576).toFixed(2)} MB`;
+
+    const render = () => {
+      rows.replaceChildren();
+      for (const session of sessions.values()) {
+        const row = document.createElement('tr');
+        for (const value of [
+          session.router,
+          session.username,
+          formatRate(session.upload_rate_bps),
+          formatRate(session.download_rate_bps),
+          `${formatBytes(session.bytes_uploaded)} / ${formatBytes(session.bytes_downloaded)}`,
+        ]) {
+          const cell = document.createElement('td');
+          cell.textContent = value;
+          cell.style.padding = '8px';
+          cell.style.borderBottom = '1px solid var(--color-border)';
+          row.appendChild(cell);
+        }
+        rows.appendChild(row);
+      }
+      if (!sessions.size) {
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 5;
+        cell.textContent = 'No recent RADIUS sessions.';
+        row.appendChild(cell);
+        rows.appendChild(row);
+      }
+    };
+
+    const receive = (session) => {
+      if (!session || !Number.isInteger(session.id)) return;
+      if (session.status === 'CLOSED') sessions.delete(session.id);
+      else sessions.set(session.id, session);
+      render();
+    };
+
+    const snapshot = async () => {
+      const response = await fetch(panel.dataset.snapshotUrl, {
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) throw new Error(`Usage snapshot failed (${response.status}).`);
+      const data = await response.json();
+      sessions.clear();
+      for (const session of data.sessions) receive(session);
+      render();
+    };
+
+    const startPolling = () => {
+      if (pollTimer) return;
+      status.textContent = 'Live updates unavailable; refreshing usage every 15 seconds.';
+      snapshot().catch((error) => { status.textContent = error.message; });
+      pollTimer = window.setInterval(() => {
+        snapshot().catch((error) => { status.textContent = error.message; });
+      }, 15000);
+    };
+
+    const connect = () => {
+      const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const socket = new WebSocket(`${scheme}//${window.location.host}/ws/usage/`);
+      socket.addEventListener('open', () => {
+        if (pollTimer) window.clearInterval(pollTimer);
+        pollTimer = null;
+        status.textContent = 'Live RADIUS usage updates connected.';
+      });
+      socket.addEventListener('message', (event) => {
+        try {
+          receive(JSON.parse(event.data));
+        } catch (error) {
+          status.textContent = 'Received an invalid live usage update.';
+        }
+      });
+      socket.addEventListener('error', () => socket.close());
+      socket.addEventListener('close', () => {
+        startPolling();
+        if (!reconnectTimer) {
+          reconnectTimer = window.setTimeout(() => {
+            reconnectTimer = null;
+            connect();
+          }, 10000);
+        }
+      });
+    };
+
+    snapshot().catch((error) => { status.textContent = error.message; });
+    connect();
+  })();
 </script>
 {% endblock %}

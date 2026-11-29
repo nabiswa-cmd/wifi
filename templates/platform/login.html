@@ -1,0 +1,17 @@
+{% extends "platform/base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block content %}
+  <section>
+    <h1>Platform staff sign in</h1>
+    <p class="muted">A platform staff account and authenticator verification are required.</p>
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <form method="post">
+      {% csrf_token %}
+      <label for="username">Username or email</label>
+      <input id="username" name="username" autocomplete="username" required>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <p><button type="submit">Continue</button></p>
+    </form>
+  </section>
+{% endblock %}

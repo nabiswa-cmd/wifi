@@ -1,0 +1,40 @@
+{% extends "core/admin_base.html" %}
+{% block title %}Customer Portal &middot; {{ branding.business_name }}{% endblock %}
+{% block admin_title %}Customer Portal Builder{% endblock %}
+{% block admin_content %}
+<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));">
+  <section class="card">
+    <h2>Portal draft</h2>
+    <p>Save drafts without changing what customers see. Publish only after reviewing the preview.</p>
+    <form method="post" enctype="multipart/form-data">
+      {% csrf_token %}
+      {{ form.as_p }}
+      <button class="btn" type="submit" name="action" value="save">Save draft</button>
+      <button class="btn btn-secondary" type="submit" name="action" value="publish">Publish</button>
+    </form>
+  </section>
+  <section class="card">
+    <h2>Draft preview</h2>
+    <div style="border:1px solid var(--color-border);border-radius:12px;padding:20px;text-align:center;--color-primary:{{ configuration.draft_primary_color }};">
+      {% if configuration.draft_logo %}
+        <img src="{{ configuration.draft_logo.url }}" alt="" style="width:64px;height:64px;object-fit:contain;">
+      {% endif %}
+      <h3>{{ branding.business_name }}</h3>
+      <p>{{ configuration.draft_welcome_message|default:branding.portal_message }}</p>
+      {% if configuration.draft_payment_instructions %}<p>{{ configuration.draft_payment_instructions|linebreaksbr }}</p>{% endif %}
+      {% if configuration.draft_terms %}<details><summary>Terms of service</summary><p>{{ configuration.draft_terms|linebreaksbr }}</p></details>{% endif %}
+      {% if configuration.draft_support_phone or configuration.draft_support_email or configuration.draft_support_info %}
+        <p>{{ configuration.draft_support_phone }} {{ configuration.draft_support_email }}</p>
+        <p>{{ configuration.draft_support_info|linebreaksbr }}</p>
+      {% endif %}
+      <p>Primary color: <code>{{ configuration.draft_primary_color }}</code></p>
+      <p>Layout: {{ configuration.get_draft_layout_display }}</p>
+    </div>
+    {% if configuration.published_at %}
+      <p>Published {{ configuration.published_at|date:"d M Y, H:i" }}.</p>
+    {% else %}
+      <p>No version has been published yet; customers continue to see the default portal.</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

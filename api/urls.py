@@ -15,6 +15,7 @@ from apps.billing.views import mpesa_callback
 from apps.mikrotik.views import (
     pending_jobs, complete_job, heartbeat, radius_accounting, radius_authorize,
 )
+from apps.mikrotik.viewsets import RouterStatusViewSet
 from apps.core.views import run_scheduled_tasks
 
 router = DefaultRouter()
@@ -22,6 +23,7 @@ router.register('packages', InternetPackageViewSet, basename='package')
 router.register('customers', CustomerViewSet, basename='customer')
 router.register('payments', PaymentViewSet, basename='payment')
 router.register('subscriptions', SubscriptionViewSet, basename='subscription')
+router.register('mikrotik/routers', RouterStatusViewSet, basename='mikrotik-router')
 
 
 def not_yet_implemented(request, *args, **kwargs):
@@ -37,7 +39,6 @@ urlpatterns = [
     path('sessions/', not_yet_implemented),
     path('devices/', not_yet_implemented),
     path('vouchers/', not_yet_implemented),
-    path('mikrotik/routers/', not_yet_implemented),   # Phase 4
     path('mikrotik/jobs/pending/', pending_jobs),          # on-site agent polls this
     path('mikrotik/jobs/<int:job_id>/complete/', complete_job),
     path('mikrotik/heartbeat/', heartbeat),

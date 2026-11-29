@@ -1,0 +1,23 @@
+{% extends "platform/base.html" %}
+{% block title %}Platform audit log{% endblock %}
+{% block content %}
+  <h1>Platform audit log</h1>
+  <section>
+    <table>
+      <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Tenant</th><th>Reason</th></tr></thead>
+      <tbody>
+      {% for event in events %}
+        <tr>
+          <td>{{ event.created_at }}</td>
+          <td>{{ event.actor|default:"System" }}</td>
+          <td>{{ event.action }}</td>
+          <td>{{ event.target_tenant|default:"—" }}</td>
+          <td>{{ event.reason }}</td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="5">No audit events recorded.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </section>
+{% endblock %}

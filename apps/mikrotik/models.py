@@ -253,6 +253,7 @@ class InternetSession(TenantOwnedModel):
     router = models.ForeignKey(MikroTikRouter, on_delete=models.SET_NULL, null=True, related_name='sessions')
 
     radius_session_id = models.CharField(max_length=128, blank=True)
+    radius_unique_session_id = models.CharField(max_length=128, blank=True)
     mikrotik_username = models.CharField(max_length=64, blank=True)
     ip_address = models.GenericIPAddressField(blank=True, null=True)
     mac_address = models.CharField(max_length=17, blank=True)
@@ -266,6 +267,11 @@ class InternetSession(TenantOwnedModel):
     # only the DIFFERENCE is added each time. NULL = never sampled yet.
     last_counter_in = models.BigIntegerField(blank=True, null=True)
     last_counter_out = models.BigIntegerField(blank=True, null=True)
+    last_accounting_input_octets = models.BigIntegerField(blank=True, null=True)
+    last_accounting_output_octets = models.BigIntegerField(blank=True, null=True)
+    last_accounting_at = models.DateTimeField(blank=True, null=True)
+    upload_rate_bps = models.PositiveBigIntegerField(default=0)
+    download_rate_bps = models.PositiveBigIntegerField(default=0)
     # Last time the router's own host table listed this device (NOT inferred from billing data).
     last_usage_at = models.DateTimeField(blank=True, null=True)
 
@@ -277,12 +283,20 @@ class InternetSession(TenantOwnedModel):
 
     class Meta:
         db_table = 'mikrotik_internetsession'
-        indexes = [models.Index(fields=['status'])]
+        indexes = [
+            models.Index(fields=['status']),
+            models.Index(fields=['tenant', 'status', 'last_usage_at']),
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=['router', 'radius_session_id'],
-                condition=~models.Q(radius_session_id=''),
-                name='unique_router_radius_session',
+                condition=models.Q(radius_session_id__gt='') & models.Q(radius_unique_session_id=''),
+                name='unique_router_radius_session_fallback',
+            ),
+            models.UniqueConstraint(
+                fields=['router', 'radius_unique_session_id'],
+                condition=~models.Q(radius_unique_session_id=''),
+                name='unique_router_radius_unique_session',
             ),
         ]
 
