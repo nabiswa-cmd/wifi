@@ -71,7 +71,7 @@ class PaidButNotConnectedTests(TestCase):
         reply = self._login()
 
         self.assertIsNotNone(reply, 'a customer with a live paid subscription must not be rejected')
-        self.assertEqual(reply['control']['Cleartext-Password'], 'hotspot-secret')
+        self.assertEqual(reply['control']['Cleartext-Password'], MAC)
         self.assertEqual(reply['reply']['Mikrotik-Group'], '1 hour')
         self.assertLessEqual(reply['reply']['Session-Timeout'], 3600)
 

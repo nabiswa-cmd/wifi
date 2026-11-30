@@ -55,8 +55,6 @@ def prepare_radius_identity(router, routeros_version):
 
         if not router.radius_shared_secret:
             router.radius_shared_secret = secrets.token_urlsafe(48)
-        if not router.radius_hotspot_password:
-            router.radius_hotspot_password = secrets.token_urlsafe(32)
         if routeros_version == MikroTikSetup.RouterOSVersion.V7:
             if not router.radius_wireguard_private_key:
                 private_bytes = secrets.token_bytes(32)
@@ -74,7 +72,6 @@ def prepare_radius_identity(router, routeros_version):
         router.save(update_fields=[
             'radius_vpn_address',
             'radius_shared_secret',
-            'radius_hotspot_password',
             'radius_vpn_username',
             'radius_vpn_password',
             'radius_wireguard_private_key',
@@ -156,8 +153,7 @@ def _radius_commands(router, setup):
             '/ip hotspot profile set [find name="logic-hotspot-profile"] '
             'use-radius=yes login-by=mac,http-chap '
             'radius-accounting=yes radius-interim-update=5m '
-            'mac-auth-mode=mac-as-username '
-            f'mac-auth-password={_quote(router.radius_hotspot_password)}'
+            'mac-auth-mode=mac-as-username-and-password mac-auth-password=""'
         )
     if 'ppp' in services:
         radius_commands.append('/ppp aaa set use-radius=yes accounting=yes interim-update=5m')

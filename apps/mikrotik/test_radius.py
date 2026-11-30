@@ -108,7 +108,7 @@ class CentralRadiusTests(TestCase):
         body = response.json()
         self.assertEqual(
             body.get('control', {}).get('Cleartext-Password'),
-            'router-hotspot-secret',
+            self.mac_address,
             body,
         )
         self.assertEqual(body['reply']['Mikrotik-Rate-Limit'], '2M/5M')
@@ -134,7 +134,7 @@ class CentralRadiusTests(TestCase):
 
         body = self._authorize().json()
 
-        self.assertEqual(body['control']['Cleartext-Password'], 'router-hotspot-secret')
+        self.assertEqual(body['control']['Cleartext-Password'], self.mac_address)
         # Service is bounded by what the customer paid for, never open-ended.
         self.assertLessEqual(body['reply']['Session-Timeout'], 3600)
 
@@ -322,6 +322,9 @@ class CentralRadiusTests(TestCase):
 
         self.assertIn('/interface wireguard add name="logicisp-vpn"', script)
         self.assertIn('use-radius=yes', script)
+        self.assertIn('mac-auth-mode=mac-as-username-and-password', script)
+        self.assertIn('mac-auth-password=""', script)
+        self.assertNotIn(self.router.radius_hotspot_password, script)
         self.assertIn('/ip service set api disabled=yes', script)
         self.assertIn(self.router.radius_shared_secret, script)
 
@@ -332,6 +335,26 @@ class CentralRadiusTests(TestCase):
             self.assertIn(self.router.radius_vpn_address, clients)
             self.assertIn(self.router.radius_shared_secret, clients)
             self.assertIn(self.router.radius_wireguard_public_key, peers)
+
+    def test_hotspot_account_uses_mac_as_password_without_a_router_shared_password(self):
+        self.router.radius_hotspot_password = ''
+        self.router.save(update_fields=['radius_hotspot_password', 'updated_at'])
+
+        account = sync_hotspot_account(self.router, self.mac_address)
+
+        self.assertIsNotNone(account)
+        self.assertEqual(account.username, self.mac_address)
+        self.assertEqual(account.password, self.mac_address)
+
+    def test_legacy_shared_password_account_is_repaired_on_authorization(self):
+        self.account.password = 'legacy-shared-password'
+        self.account.save(update_fields=['password', 'updated_at'])
+
+        body = self._authorize().json()
+
+        self.account.refresh_from_db()
+        self.assertEqual(body['control']['Cleartext-Password'], self.mac_address)
+        self.assertEqual(self.account.password, self.mac_address)
 
     def test_radius_export_includes_static_l2tp_client_credentials(self):
         with tenant_context(self.tenant):

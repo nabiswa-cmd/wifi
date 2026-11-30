@@ -80,8 +80,6 @@ class Command(BaseCommand):
         backend = setup.access_backend if setup else 'none'
         if not self.flag(backend == 'RADIUS', f'access backend is {backend} (must be RADIUS for hotspot RADIUS login)'):
             problems.append('Router is not set up for central RADIUS.')
-        if not self.flag(bool(router.radius_hotspot_password), 'hotspot MAC-login password is set on the router record'):
-            problems.append('The router has no hotspot password; regenerate its setup and re-apply it.')
         if router.last_radius_activity_at:
             age = int((now - router.last_radius_activity_at).total_seconds())
             self.flag(age < 420, f'last RADIUS request from this router was {age}s ago')
@@ -154,9 +152,9 @@ class Command(BaseCommand):
             self.flag(True, f'RADIUS WOULD ACCEPT this device (Session-Timeout {accepted["reply"]["Session-Timeout"]}s, '
                             f'profile "{accepted["reply"].get("Mikrotik-Group", "")}")')
             self.say('  If the router still logs "login failed", the fault is on the router/VPN/FreeRADIUS side:')
-            self.say('  check that /ip hotspot profile has use-radius=yes, mac-auth-password matches, and run '
+            self.say('  check that /ip hotspot profile has use-radius=yes and mac-auth-mode=mac-as-username-and-password, and run '
                      '"/system logging add topics=radius,debug" on the router.')
         else:
             self.flag(False, 'RADIUS would REJECT this device')
-            for text in problems or ['No cause found in the data; check the router password / FreeRADIUS configuration.']:
+            for text in problems or ['No cause found in the data; check the router MAC-auth settings / FreeRADIUS configuration.']:
                 self.say(f'    cause: {text}')

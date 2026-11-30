@@ -38,7 +38,7 @@ def sync_hotspot_account(router, mac_address):
         service_type=MikroTikRadiusAccount.ServiceType.HOTSPOT,
         username=mac_address,
     ).first()
-    if not latest or not router.radius_hotspot_password:
+    if not latest:
         if account and account.is_enabled:
             account.is_enabled = False
             account.save(update_fields=['is_enabled', 'updated_at'])
@@ -53,7 +53,7 @@ def sync_hotspot_account(router, mac_address):
             username=mac_address,
             defaults={
                 'tenant_id': router.tenant_id,
-                'password': router.radius_hotspot_password,
+                'password': mac_address,
                 'subscription': latest,
                 'profile_name': profile.profile_name,
                 'rate_limit': profile.rate_limit,
@@ -187,13 +187,12 @@ def authorize_radius_user(router, attributes):
         subscription__status=Subscription.Status.ACTIVE,
         subscription__expiry_time__gt=timezone.now(),
     ).select_related('subscription').first()
-    if not account and service_type == MikroTikRadiusAccount.ServiceType.HOTSPOT:
-        # A customer can be entitled (paid, unexpired, device MAC recorded) without a RADIUS
-        # account row yet: the account is normally written at payment time, and that step can
-        # be missed (router password set later, a transient error, a router re-registered).
-        # Build it now from the paid subscription rather than rejecting a paying customer.
-        # sync_hotspot_account only creates an account when a paid subscription for exactly
-        # this MAC on this router exists, so this cannot admit anyone who has not paid.
+    if (
+        service_type == MikroTikRadiusAccount.ServiceType.HOTSPOT
+        and (not account or account.password != username)
+    ):
+        # Repair accounts created with the former shared hotspot password, and recover
+        # missing account rows, only from an active paid subscription for this MAC.
         if sync_hotspot_account(router, username) is not None:
             account = MikroTikRadiusAccount._base_manager.filter(
                 router=router,
