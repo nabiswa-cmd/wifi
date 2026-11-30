@@ -1349,10 +1349,14 @@
   // inside a modal. createInlineFlow() holds the little bit they share.
   // ------------------------------------------------------------------
   function createInlineFlow(cfg) {
+    const acceptedStepMs = 1200;
+    const connectingStepMinMs = 900;
     let loader = null, timer = null, session = 0;
+    let foundAt = 0;
     function end() {
       session++;
       clearTimeout(timer);
+      foundAt = 0;
       if (loader) { loader.destroy(); loader = null; }
       cfg.box.hidden = true;
       cfg.btn.disabled = false;
@@ -1364,7 +1368,8 @@
         cfg.box.hidden = false;
         loader = NabiswaConnect.mount(cfg.box, {
           copy: cfg.copy,
-          advanceAfter: 2500,
+          advanceAfter: acceptedStepMs,
+          successDelay: 900,
           onCancel: end,
           onRetry: () => { end(); if (cfg.onReset) cfg.onReset(); },
           onSuccess: redirectToSuccess,
@@ -1373,8 +1378,20 @@
         return session;
       },
       active(id) { return !!loader && id === session; },
-      found()    { if (loader) loader.paid(); },
-      done()     { if (loader) loader.success(); },
+      found()    { foundAt = Date.now(); if (loader) loader.paid(); },
+      done() {
+        if (!loader) return;
+        const remaining = Math.max(
+          0,
+          acceptedStepMs + connectingStepMinMs - (Date.now() - foundAt),
+        );
+        if (remaining) {
+          clearTimeout(timer);
+          timer = setTimeout(() => { if (loader) loader.success(); }, remaining);
+          return;
+        }
+        loader.success();
+      },
       note(text) { if (loader) loader.note(text); },
       fail(message, heading) { if (loader) loader.fail(message, heading); cfg.btn.disabled = false; },
       later(fn, ms) { clearTimeout(timer); timer = setTimeout(fn, ms); },
