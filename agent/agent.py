@@ -34,6 +34,7 @@ import time
 import requests
 from librouteros import connect as ros_connect
 from librouteros.exceptions import LibRouterosError
+from librouteros.query import Key
 
 try:
     from dotenv import load_dotenv
@@ -249,7 +250,8 @@ def run_job(api, job):
     if job_type == 'BYPASS_MAC':
         bindings = api.path('ip', 'hotspot', 'ip-binding')
         mac = payload['mac_address']
-        existing = next((r for r in bindings if r.get('mac-address') == mac), None)
+        mac_key = Key('mac-address')
+        existing = next(iter(bindings.select(mac_key, Key('.id')).where(mac_key == mac)), None)
         if existing:
             bindings.update(**{'.id': existing['.id'], 'type': 'bypassed',
                                 'comment': payload.get('comment', '')})

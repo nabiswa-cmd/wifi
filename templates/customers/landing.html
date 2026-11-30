@@ -1051,7 +1051,7 @@
   let pollTimer = null;
   let activeSession = 0;      // bumped whenever a payment starts or the modal closes, so stale polls stop themselves
   let loader = null;          // the Signal Gauge loader instance
-  const POLL_INTERVAL_MS = 2500;
+  const POLL_INTERVAL_MS = 1000;
   const MAX_WAIT_MS = 90000;  // give up politely after 90s, not stuck forever
   const HINT_AFTER_MS = 12000; // if still waiting this long, pre-fill the M-Pesa code fallback
 
@@ -1282,7 +1282,13 @@
       const data = await res.json();
       if (session !== activeSession) return;
 
-      if (data.status === 'SUCCESS') {
+      if (data.status === 'VERIFYING') {
+        loader.paid();
+        loader.note('M-Pesa responded. Confirming your payment now.');
+        loader.showReceipt(data.receipt);
+        prefillReconnect(data.receipt);
+        pollTimer = setTimeout(() => pollPaymentStatus(paymentId, startedAt, session, accessToken), POLL_INTERVAL_MS);
+      } else if (data.status === 'SUCCESS') {
         if (data.access_type === 'PPPOE') {
           if (data.credentials_ready) {
             showCheckoutPppoeCredentials(data);
@@ -1292,6 +1298,12 @@
             loader.paid();
             pollTimer = setTimeout(() => pollPaymentStatus(paymentId, startedAt, session, accessToken), POLL_INTERVAL_MS);
           }
+          return;
+        }
+        if (data.warning) {
+          loader.showReceipt(data.receipt);
+          prefillReconnect(data.receipt);
+          loader.fail(data.warning, 'Router setup needed');
           return;
         }
         if (data.connected) {
@@ -1408,6 +1420,10 @@
           }
           return;
         }
+        if (data.warning) {
+          reconnectFlow.fail(data.warning, 'Router setup needed');
+          return;
+        }
         if (data.connected) {
           reconnectFlow.done();
         } else {
@@ -1438,6 +1454,10 @@
         if (!reconnectFlow.active(id)) return;
         if (!res.ok || !data.success) {
           reconnectFlow.fail(data.error || 'Could not reconnect. Please try again.', 'Could not reconnect');
+          return;
+        }
+        if (data.warning && data.access_type !== 'PPPOE') {
+          reconnectFlow.fail(data.warning, 'Router setup needed');
           return;
         }
         reconnectFlow.found();
@@ -1503,6 +1523,10 @@
           }
           return;
         }
+        if (data.warning) {
+          voucherFlow.fail(data.warning, 'Router setup needed');
+          return;
+        }
         if (data.connected) {
           voucherFlow.done();
         } else {
@@ -1536,6 +1560,10 @@
         if (!voucherFlow.active(id)) return;
         if (!res.ok || !data.success) {
           voucherFlow.fail(data.error || 'Could not redeem voucher. Please try again.', 'Voucher not accepted');
+          return;
+        }
+        if (data.warning && data.access_type !== 'PPPOE') {
+          voucherFlow.fail(data.warning, 'Router setup needed');
           return;
         }
         voucherFlow.found();

@@ -336,7 +336,12 @@ class PlatformBillingTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             [call.args[0] for call in call_command.call_args_list],
-            ['expire_subscriptions', 'process_platform_subscriptions', 'sync_mikrotik'],
+            [
+                'expire_subscriptions',
+                'process_platform_subscriptions',
+                'process_customer_payments',
+                'sync_mikrotik',
+            ],
         )
 
     def test_expired_term_blocks_customer_before_worker_updates_tenant_status(self):

@@ -27,7 +27,9 @@ from django.urls import reverse
 from apps.customers.models import Customer
 from apps.packages.models import InternetPackage
 from apps.core.rate_limits import is_rate_limited, rate_limited_json
-from apps.mikrotik.services import RadiusBackend, connect_payment_device, get_mikrotik_service
+from apps.mikrotik.services import (
+    RadiusBackend, connect_payment_device, get_mikrotik_service, latest_bypass_job,
+)
 from apps.mikrotik.models import InternetSession, MikroTikJob
 from apps.mikrotik.credentials import pppoe_credentials, token_matches
 from .models import Payment, PaymentCallbackAudit, Subscription
@@ -265,12 +267,21 @@ def payment_status(request, payment_id):
                 session_router = session.router or router
                 if not session_router:
                     return False
-                return MikroTikJob.objects.filter(
-                    router=session_router, job_type=MikroTikJob.JobType.BYPASS_MAC,
-                    payload__mac_address=mac_address,
-                    status=MikroTikJob.Status.DONE,
-                    created_at__gte=session.login_time,
-                ).exists()
+                bypass_job = latest_bypass_job(session_router, mac_address, session.login_time)
+                if bypass_job and bypass_job.status == MikroTikJob.Status.DONE:
+                    return True
+                if bypass_job and bypass_job.status == MikroTikJob.Status.FAILED:
+                    response['warning'] = (
+                        'The router could not apply the device bypass. '
+                        'Tap reconnect to try again.'
+                    )
+                elif bypass_job and bypass_job.status == MikroTikJob.Status.PENDING:
+                    if not get_mikrotik_service(session_router).test_connection().connected:
+                        response['warning'] = (
+                            'Payment confirmed, but the router agent is offline. '
+                            'Keep your device connected and retry when it is back online.'
+                        )
+                return False
 
             connected = _actually_online()
             response['connected'] = connected
@@ -341,12 +352,20 @@ def reconnect_by_code(request):
 
     payment = (
         Payment.objects
-        .filter(mpesa_receipt_number__iexact=code, status=Payment.Status.SUCCESS)
+        .filter(
+            mpesa_receipt_number__iexact=code,
+            status__in=(Payment.Status.SUCCESS, Payment.Status.VERIFYING),
+        )
         .select_related('customer', 'package', 'subscription')
         .first()
     )
     if not payment:
         return fail("We couldn't find a completed payment with that code. Double-check it and try again.")
+    if payment.status == Payment.Status.VERIFYING:
+        return fail(
+            'We found this M-Pesa code, but payment confirmation is still in progress. '
+            'Wait a few seconds and try again; do not pay again.'
+        )
 
     subscription = getattr(payment, 'subscription', None) or Subscription.objects.filter(
         customer=payment.customer,

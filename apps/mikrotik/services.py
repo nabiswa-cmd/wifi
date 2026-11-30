@@ -797,3 +797,14 @@ def get_mikrotik_service(router) -> MikroTikBackend:
             return RadiusBackend(router)
         return RouterOSBackend(router)
     return NullMikroTikBackend(router)
+
+
+def latest_bypass_job(router, mac_address, since):
+    from .models import MikroTikJob
+
+    return MikroTikJob.objects.filter(
+        router=router,
+        job_type=MikroTikJob.JobType.BYPASS_MAC,
+        payload__mac_address=mac_address,
+        created_at__gte=since,
+    ).order_by('-created_at').first()

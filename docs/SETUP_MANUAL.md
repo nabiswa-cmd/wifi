@@ -167,7 +167,7 @@ Create the monthly plan(s) tenants will pay: open `/django-admin/` > **Billing >
 
 SMS: create an Africa's Talking account and application, put its username and API key in the environment, test with `AT_ENV=sandbox` (sandbox does not deliver to real phones), then switch to `production`. A custom sender ID needs approval from Africa's Talking and the mobile networks. The worker sends queued messages every 15 seconds (`process_sms`); you can also run `manage.py process_sms` by hand.
 
-Keep the worker running at all times: customer M-Pesa payments stay in verification until the worker confirms them (it checks about every 10 seconds, each checkout at most every 30 seconds).
+Keep the worker running at all times: customer M-Pesa payments stay in verification until the worker confirms them. By default it checks for payments every 2 seconds, while each checkout is queried at most once every 30 seconds to avoid unnecessary Daraja requests. If using the authenticated external scheduler instead, ensure it runs `/api/internal/run-scheduled-tasks/`.
 
 Smoke test:
 

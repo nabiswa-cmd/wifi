@@ -1872,6 +1872,7 @@ def run_scheduled_tasks(request):
     for name in (
         'expire_subscriptions',
         'process_platform_subscriptions',
+        'process_customer_payments',
         'sync_mikrotik',
     ):
         buf = io.StringIO()

@@ -17,7 +17,9 @@ from apps.billing.models import Subscription
 from apps.billing.utils import normalize_phone_number
 from apps.core.rate_limits import is_rate_limited, rate_limited_json
 from apps.customers.models import Customer
-from apps.mikrotik.services import RadiusBackend, connect_voucher_device, get_mikrotik_service
+from apps.mikrotik.services import (
+    RadiusBackend, connect_voucher_device, get_mikrotik_service, latest_bypass_job,
+)
 from apps.mikrotik.credentials import pppoe_credentials, token_matches
 from apps.mikrotik.models import InternetSession, MikroTikJob
 from .models import Voucher
@@ -171,15 +173,26 @@ def voucher_status(request, voucher_id):
     router = session.router if session else None
 
     connected = False
+    warning = ''
     if router and mac_address:
         if session and session.login_time:
-            connected = MikroTikJob.objects.filter(
-                router=router, job_type=MikroTikJob.JobType.BYPASS_MAC,
-                payload__mac_address=mac_address,
-                status=MikroTikJob.Status.DONE,
-                created_at__gte=session.login_time,
-            ).exists()
+            bypass_job = latest_bypass_job(router, mac_address, session.login_time)
+            if bypass_job and bypass_job.status == MikroTikJob.Status.DONE:
+                connected = True
+            elif bypass_job and bypass_job.status == MikroTikJob.Status.FAILED:
+                warning = (
+                    'The router could not apply the device bypass. '
+                    'Tap Try again to reconnect with your voucher.'
+                )
+            elif bypass_job and bypass_job.status == MikroTikJob.Status.PENDING:
+                if not get_mikrotik_service(router).test_connection().connected:
+                    warning = (
+                        'Voucher accepted, but the router agent is offline. '
+                        'Keep your device connected and retry when it is back online.'
+                    )
 
     response = {'connected': connected}
+    if warning:
+        response['warning'] = warning
 
     return JsonResponse(response)

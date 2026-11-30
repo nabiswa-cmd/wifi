@@ -25,7 +25,7 @@ EXPIRY_INTERVAL_SECONDS = int(os.environ.get('EXPIRY_INTERVAL_SECONDS', '60'))
 SYNC_INTERVAL_SECONDS = int(os.environ.get('SYNC_INTERVAL_SECONDS', '30'))
 SIGNUP_CLEANUP_INTERVAL_SECONDS = int(os.environ.get('SIGNUP_CLEANUP_INTERVAL_SECONDS', '3600'))
 PLATFORM_BILLING_INTERVAL_SECONDS = int(os.environ.get('PLATFORM_BILLING_INTERVAL_SECONDS', '60'))
-CUSTOMER_PAYMENT_INTERVAL_SECONDS = int(os.environ.get('CUSTOMER_PAYMENT_INTERVAL_SECONDS', '10'))
+CUSTOMER_PAYMENT_INTERVAL_SECONDS = int(os.environ.get('CUSTOMER_PAYMENT_INTERVAL_SECONDS', '2'))
 
 SMS_INTERVAL_SECONDS = int(os.environ.get('SMS_INTERVAL_SECONDS', '15'))
 
@@ -82,7 +82,7 @@ def main():
                 print(f'process_sms failed: {exc}', flush=True)
             last_sms = now
 
-        time.sleep(5)
+        time.sleep(1)
 
 
 if __name__ == '__main__':

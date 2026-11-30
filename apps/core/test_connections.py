@@ -1,7 +1,8 @@
 """Connect / disconnect from the admin portal, and the "paid, not connected" badge."""
 import datetime as dt
+import json
 
-from django.test import TestCase, override_settings
+from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -181,6 +182,75 @@ class DisconnectTests(Base):
         conn.disconnect(sub.pk, self.admin)
         resp = self.client.post(reverse('billing:reconnect'), {'code': 'SFH3JT6LKQ', 'mac': MAC})
         self.assertFalse(MikroTikJob.objects.filter(job_type='BYPASS_MAC').exists())
+
+    def test_customer_reconnect_explains_payment_still_verifying(self):
+        sub = self.paid('Nina', '254700000001', receipt='SFH3JT6LKQ')
+        Payment.objects.filter(pk=sub.payment_id).update(status=Payment.Status.VERIFYING)
+
+        response = self.client.post(
+            reverse('billing:reconnect'),
+            {'code': 'SFH3JT6LKQ', 'mac': MAC},
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('still in progress', response.json()['error'])
+        self.assertFalse(MikroTikJob.objects.filter(job_type='BYPASS_MAC').exists())
+
+    def test_payment_status_reports_failed_device_bypass(self):
+        sub = self.paid('Nina', '254700000001')
+        session = InternetSession.objects.create(
+            customer=sub.customer,
+            subscription=sub,
+            payment=sub.payment,
+            router=self.router,
+            mac_address=MAC,
+            status='ACTIVE',
+            login_time=timezone.now(),
+        )
+        MikroTikJob.objects.create(
+            router=self.router,
+            job_type=MikroTikJob.JobType.BYPASS_MAC,
+            payload={'mac_address': MAC},
+            status=MikroTikJob.Status.FAILED,
+            result_detail='Router refused the bypass.',
+            created_at=session.login_time + dt.timedelta(seconds=1),
+        )
+
+        response = self.client.get(
+            reverse('billing:payment_status', args=[sub.payment_id]),
+            {'mac': MAC},
+        )
+
+        self.assertEqual(
+            response.json()['warning'],
+            'The router could not apply the device bypass. Tap reconnect to try again.',
+        )
+
+    def test_voucher_status_reports_failed_device_bypass(self):
+        from apps.mikrotik.services import connect_voucher_device
+        from apps.vouchers.models import Voucher
+        from apps.vouchers import views as voucher_views
+
+        customer = Customer.objects.create(full_name='Voucher customer', phone_number='254700000099')
+        voucher = Voucher.objects.create(code='VOUCHER1', package=self.pkg)
+        Subscription.activate_from_voucher(customer, self.pkg, voucher)
+        voucher.status = Voucher.Status.USED
+        voucher.customer = customer
+        voucher.save(update_fields=['status', 'customer'])
+
+        connect_voucher_device(RequestFactory().post('/vouchers/redeem/', {'mac': MAC}), voucher)
+        MikroTikJob.objects.filter(job_type=MikroTikJob.JobType.BYPASS_MAC).update(
+            status=MikroTikJob.Status.FAILED,
+        )
+        request = RequestFactory().get('/vouchers/status/', {'mac': MAC})
+
+        response = voucher_views.voucher_status(request, voucher.pk)
+
+        self.assertEqual(
+            json.loads(response.content)['warning'],
+            'The router could not apply the device bypass. Tap Try again to reconnect with your voucher.',
+        )
 
     def test_reconnect_gives_back_paused_time(self):
         sub = self.paid('Nina', '254700000001', hours_left=5)
