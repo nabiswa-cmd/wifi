@@ -30,7 +30,7 @@ Three kinds of people use it:
 - Open a tenant to see its details. **Support access** is time-limited (30 minutes) and read-only; it shows aggregate counts only (customers, packages, payments, routers). You must give a reason; starting and ending access is recorded in the audit log. Use **Stop access** when finished.
 
 ### 2.3 Feature flags
-**Features** lists each flag with a global default and per-tenant overrides. A tenant override beats the global default; unknown flags are off. The existing flag is `SHAREHOLDERS`: when off for a tenant, the shareholder pages are unavailable to that tenant.
+**Features** lists each flag with a global default and per-tenant overrides. A tenant override beats the global default; unknown flags are off. `SHAREHOLDERS` is off by default. To show shareholder earnings, distributable profit, and withdrawal pages for a tenant, enable its `SHAREHOLDERS` override.
 
 ### 2.4 Audit
 **Audit** lists platform-level events (support access, flag changes, and similar).

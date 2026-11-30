@@ -326,12 +326,17 @@ class FeatureFlagTests(TestCase):
         self.flag = FeatureFlag.objects.get(key='SHAREHOLDERS')
 
     def test_global_default_and_tenant_override_take_precedence(self):
-        self.assertTrue(feature_enabled(self.tenant, 'SHAREHOLDERS'))
+        self.assertFalse(feature_enabled(self.tenant, 'SHAREHOLDERS'))
         TenantFeatureOverride.objects.create(
             tenant=self.tenant,
             flag=self.flag,
-            enabled=False,
+            enabled=True,
         )
+        self.assertTrue(feature_enabled(self.tenant, 'SHAREHOLDERS'))
+        TenantFeatureOverride.objects.filter(
+            tenant=self.tenant,
+            flag=self.flag,
+        ).update(enabled=False)
         self.assertFalse(feature_enabled(self.tenant, 'SHAREHOLDERS'))
         self.assertFalse(feature_enabled(self.tenant, 'UNKNOWN'))
 
@@ -347,12 +352,6 @@ class FeatureFlagTests(TestCase):
             full_name='Preserved shareholder',
             contribution=100,
         )
-        TenantFeatureOverride.objects.create(
-            tenant=self.tenant,
-            flag=self.flag,
-            enabled=False,
-        )
-
         response = self.client.get(
             '/admin-portal/revenue/',
             HTTP_HOST=self.tenant.primary_domain,
@@ -376,11 +375,6 @@ class FeatureFlagTests(TestCase):
         )
         StaffProfile.objects.create(user=user, role=role)
         TenantMembership.objects.create(tenant=self.tenant, user=user, role=role)
-        TenantFeatureOverride.objects.create(
-            tenant=self.tenant,
-            flag=self.flag,
-            enabled=False,
-        )
         self.client.force_login(user)
 
         response = self.client.get('/admin-portal/', HTTP_HOST=self.tenant.primary_domain)

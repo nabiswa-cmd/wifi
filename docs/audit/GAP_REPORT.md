@@ -97,9 +97,9 @@ Evidence: `apps/platform/`, `config/platform_urls.py`,
 ### G3 — Feature flags: Implemented
 
 Global defaults and tenant overrides are stored separately. `SHAREHOLDERS`
-is seeded enabled globally; tenant overrides take precedence and unknown flags
-are disabled. Django routes, DRF permissions, and navigation/context all use
-the feature service. Disabled direct routes return 404 without deleting data.
+is disabled globally by default; tenant overrides take precedence and unknown
+flags are disabled. Django routes, DRF permissions, and navigation/context all
+use the feature service. Disabled direct routes return 404 without deleting data.
 
 Evidence: `apps/platform/flags.py`, `apps/platform/permissions.py`,
 `apps/core/urls.py`, `apps/core/context_processors.py`,
