@@ -7,8 +7,15 @@
 <style>:root { --color-primary: {{ published_portal.primary_color }}; }</style>
 {% endif %}
 <style>
-  #package.portal-layout-compact { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+  #package {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 280px));
+    justify-content: center;
+  }
+  #package.portal-layout-compact { gap: 12px; }
   #package.portal-layout-compact .package-card { padding: 16px; }
+  @media (max-width: 640px) {
+    #package { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
 </style>
 <div class="portal-layout-{{ published_portal.layout|default:'CLASSIC'|lower }}" style="text-align:center; padding:32px 16px 8px;{% if published_portal.primary_color %} --color-primary: {{ published_portal.primary_color }};{% endif %}">
   <div style="display:flex; align-items:center; justify-content:center; gap:12px;">
