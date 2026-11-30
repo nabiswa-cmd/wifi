@@ -1400,7 +1400,7 @@
             if (cfg.onRetry) cfg.onRetry();
             else if (cfg.onReset) cfg.onReset();
           },
-          onSuccess: redirectToSuccess,
+          onSuccess: function () { window.location.reload(); },
         });
         cfg.box.scrollIntoView({ behavior: 'smooth', block: 'center' });
         return session;
