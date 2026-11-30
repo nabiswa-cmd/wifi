@@ -1352,10 +1352,32 @@
     const acceptedStepMs = 1200;
     const connectingStepMinMs = 900;
     let loader = null, timer = null, session = 0;
+    let waitingTimer = null, waitingDots = 0;
     let foundAt = 0;
+    function stopWaitingAnimation() {
+      if (waitingTimer) clearInterval(waitingTimer);
+      waitingTimer = null;
+    }
+    function animateWaitingMessage() {
+      if (!loader || !cfg.waitingLabel) return;
+      loader.note(cfg.waitingLabel + '.'.repeat(waitingDots));
+      waitingDots = (waitingDots + 1) % 4;
+    }
+    function startWaitingAnimation() {
+      if (!cfg.waitingLabel) return;
+      stopWaitingAnimation();
+      waitingDots = 0;
+      animateWaitingMessage();
+      waitingTimer = setInterval(animateWaitingMessage, 450);
+    }
+    function showSuccess() {
+      stopWaitingAnimation();
+      if (loader) loader.success();
+    }
     function end() {
       session++;
       clearTimeout(timer);
+      stopWaitingAnimation();
       foundAt = 0;
       if (loader) { loader.destroy(); loader = null; }
       cfg.box.hidden = true;
@@ -1384,7 +1406,11 @@
         return session;
       },
       active(id) { return !!loader && id === session; },
-      found()    { foundAt = Date.now(); if (loader) loader.paid(); },
+      found() {
+        foundAt = Date.now();
+        if (loader) loader.paid();
+        startWaitingAnimation();
+      },
       done() {
         if (!loader) return;
         const remaining = Math.max(
@@ -1393,13 +1419,17 @@
         );
         if (remaining) {
           clearTimeout(timer);
-          timer = setTimeout(() => { if (loader) loader.success(); }, remaining);
+          timer = setTimeout(showSuccess, remaining);
           return;
         }
-        loader.success();
+        showSuccess();
       },
-      note(text) { if (loader) loader.note(text); },
+      note(text) {
+        stopWaitingAnimation();
+        if (loader) loader.note(text);
+      },
       fail(message, heading) {
+        stopWaitingAnimation();
         if (loader) loader.fail(message, heading);
         cfg.btn.disabled = false;
         cfg.btn.hidden = false;
@@ -1415,6 +1445,7 @@
   const reconnectFlow = createInlineFlow({
     box: document.getElementById('reconnect-loader'),
     btn: reconnectSubmitBtn,
+    waitingLabel: 'Reconnecting to your Wi-Fi',
     copy: [
       { title: 'Checking your payment',      sub: 'Looking up your M-Pesa code, one moment.' },
       { title: 'Checking your payment',      sub: 'Looking up your M-Pesa code, one moment.' },
@@ -1506,6 +1537,7 @@
     btn: voucherSubmitBtn,
     hideSubmitWhileLoading: true,
     onRetry: () => voucherForm.requestSubmit(),
+    waitingLabel: 'Connecting with your voucher',
     copy: [
       { title: 'Checking your voucher',      sub: 'Verifying the code and your phone number.' },
       { title: 'Checking your voucher',      sub: 'Verifying the code and your phone number.' },
