@@ -1373,7 +1373,11 @@
           advanceAfter: acceptedStepMs,
           successDelay: 900,
           onCancel: end,
-          onRetry: () => { end(); if (cfg.onReset) cfg.onReset(); },
+          onRetry: () => {
+            end();
+            if (cfg.onRetry) cfg.onRetry();
+            else if (cfg.onReset) cfg.onReset();
+          },
           onSuccess: redirectToSuccess,
         });
         cfg.box.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1501,6 +1505,7 @@
     box: document.getElementById('voucher-loader'),
     btn: voucherSubmitBtn,
     hideSubmitWhileLoading: true,
+    onRetry: () => voucherForm.requestSubmit(),
     copy: [
       { title: 'Checking your voucher',      sub: 'Verifying the code and your phone number.' },
       { title: 'Checking your voucher',      sub: 'Verifying the code and your phone number.' },
