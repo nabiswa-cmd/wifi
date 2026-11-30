@@ -1360,11 +1360,13 @@
       if (loader) { loader.destroy(); loader = null; }
       cfg.box.hidden = true;
       cfg.btn.disabled = false;
+      cfg.btn.hidden = false;
     }
     return {
       begin() {
         end();
         cfg.btn.disabled = true;
+        if (cfg.hideSubmitWhileLoading) cfg.btn.hidden = true;
         cfg.box.hidden = false;
         loader = NabiswaConnect.mount(cfg.box, {
           copy: cfg.copy,
@@ -1393,7 +1395,11 @@
         loader.success();
       },
       note(text) { if (loader) loader.note(text); },
-      fail(message, heading) { if (loader) loader.fail(message, heading); cfg.btn.disabled = false; },
+      fail(message, heading) {
+        if (loader) loader.fail(message, heading);
+        cfg.btn.disabled = false;
+        cfg.btn.hidden = false;
+      },
       later(fn, ms) { clearTimeout(timer); timer = setTimeout(fn, ms); },
     };
   }
@@ -1494,6 +1500,7 @@
   const voucherFlow = createInlineFlow({
     box: document.getElementById('voucher-loader'),
     btn: voucherSubmitBtn,
+    hideSubmitWhileLoading: true,
     copy: [
       { title: 'Checking your voucher',      sub: 'Verifying the code and your phone number.' },
       { title: 'Checking your voucher',      sub: 'Verifying the code and your phone number.' },
