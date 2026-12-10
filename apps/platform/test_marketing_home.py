@@ -50,6 +50,11 @@ class MarketingHomeTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'static/images/LOGIC.jpg')
         self.assertContains(response, 'static/images/router.png')
+        self.assertContains(response, 'static/images/packages.png')
+        self.assertContains(response, 'Customer portal showing available Wi-Fi packages')
+        self.assertContains(response, '--paper: #f5f3f0')
+        self.assertContains(response, '--script: "Tangerine"')
+        self.assertContains(response, 'h1 { max-width: 680px; margin: 0 0 20px; font-family: var(--script);')
         self.assertContains(response, '@media (prefers-reduced-motion: reduce)')
         self.assertNotContains(response, '<svg')
 
