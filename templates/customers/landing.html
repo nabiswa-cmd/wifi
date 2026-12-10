@@ -546,33 +546,25 @@
 <style id="checkout-modal-css">
 /* =========================================================
    CHECKOUT MODAL
-   Frosted deep-blue glass with white text, moderately rounded corners, one
-   hairline border, no gradients, no glow. Fonts: Saira Extra Condensed for
+   Theme-aware frosted glass with moderately rounded corners, one hairline
+   border, no gradients, no glow. Fonts: Saira Extra Condensed for
    the details, the page's Tangerine script for the headings (both embedded in theme.css). Every hover uses --bm-hover.
 
    Every selector starts with #buy-modal-overlay so these rules win over
    the older glass-modal rules in theme.css without editing that file.
    ========================================================= */
 #buy-modal-overlay.modal-overlay {
-  background: rgba(10, 16, 24, .56);
+  background: color-mix(in srgb, var(--color-bg) 48%, transparent);
   -webkit-backdrop-filter: none; backdrop-filter: none;
   padding: 16px;
 }
 
 #buy-modal-overlay .modal-card,
-[data-theme="dark"] #buy-modal-overlay .modal-card,
-#buy-modal-overlay .modal-card.is-connecting,
-[data-theme="dark"] #buy-modal-overlay .modal-card.is-connecting {
-  /* Everything inside reads off these (the loader too), so the whole modal
-     stays light-on-glass from one place. */
-  --color-text: #ffffff;
-  --color-text-muted: rgba(255, 255, 255, .78);
-  --color-primary: #8fd3ff;
-  --status-success: #7be3a8;
-  --status-danger: #ffaca4;
-  --bm-line: rgba(255, 255, 255, .24);
-  --bm-hover: #5eead4;   /* the one colour used for every hover in this modal */
-  --bm-script: 'Tangerine', 'Brush Script MT', cursive;   /* same script as the page heading */
+#buy-modal-overlay .modal-card.is-connecting {
+  --bm-line: color-mix(in srgb, var(--color-border) 72%, transparent);
+  --bm-hover: color-mix(in srgb, var(--color-primary) 20%, var(--color-surface));
+  --bm-panel: color-mix(in srgb, var(--color-surface-alt) 82%, transparent);
+  --bm-script: 'Tangerine', 'Brush Script MT', cursive;
 
   position: relative; isolation: auto; overflow: hidden;
   width: 100%; max-width: 400px; padding: 0;
@@ -580,15 +572,12 @@
   font-family: 'Saira Extra Condensed', 'Arial Narrow', 'Roboto Condensed', sans-serif;
   font-weight: 500; letter-spacing: .01em;
   color: var(--color-text);
-  text-shadow: 0 1px 2px rgba(4, 14, 30, .4);
+  text-shadow: none;
   border-radius: 16px;
-  /* Frosted glass over a deep-blue tint: the page blurs behind it and the
-     tint keeps white text readable on any background. One blurred element only. */
-  background: rgba(18, 35, 61, .58);
-  background: color-mix(in srgb, #12233d 58%, transparent);
+  background: color-mix(in srgb, var(--color-surface) 88%, transparent);
   border: 1px solid var(--bm-line);
   box-shadow: 0 24px 56px rgba(0, 0, 0, .32);
-  -webkit-backdrop-filter: blur(20px) saturate(1.4); backdrop-filter: blur(20px) saturate(1.4);
+  -webkit-backdrop-filter: blur(20px) saturate(1.2); backdrop-filter: blur(20px) saturate(1.2);
   animation: bm-in .16s ease-out;
 }
 #buy-modal-overlay .modal-card::before { content: none; }
@@ -613,28 +602,25 @@
 .bm-body { padding: 20px 22px 22px; }
 .bm-heading { margin: 0 0 8px; font-family: var(--bm-script); font-size: 1.9rem; font-weight: 700; line-height: 1.1; letter-spacing: 0; color: var(--color-text-muted); }
 
-/* step 1: payment method rows. Hover shows only the Wi-Fi signal (see
-   signal-buttons.css), with no colour change. Keyboard focus and press still
-   fill the row, and then the text switches to dark navy (white on this teal is
-   only 1.5:1, dark navy is 11.5:1), so it stays readable. */
+/* step 1: payment method rows */
 .bm-method {
   position: relative; overflow: hidden;
   display: flex; align-items: center; gap: 14px; width: 100%;
   margin: 0 0 10px; padding: 12px 14px;
   text-align: left; font: inherit; color: var(--color-text); text-shadow: inherit;
-  background: rgba(255, 255, 255, .08);
+  background: var(--bm-panel);
   border: 1px solid var(--bm-line); border-radius: 12px;
   cursor: pointer;
 }
 .bm-method { transition: background-color .18s ease, border-color .18s ease; }
 .bm-method:last-child { margin-bottom: 0; }
 .bm-method:focus-visible { background: var(--bm-hover); border-color: var(--bm-hover); }
-.bm-method:active { background: #3fcfba; border-color: #3fcfba; }
+.bm-method:active { background: var(--bm-hover); border-color: var(--color-primary); }
 .bm-method .bm-method-text { transition: color .18s ease; }
 .bm-method:focus-visible .bm-method-text,
-.bm-method:active .bm-method-text { color: #06201c; text-shadow: none; }
+.bm-method:active .bm-method-text { color: var(--color-text); text-shadow: none; }
 .bm-method:focus-visible, .bm-back:focus-visible, .bm-close:focus-visible, .bm-pay:focus-visible {
-  outline: 2px solid #fff; outline-offset: 2px;
+  outline: 2px solid var(--color-primary); outline-offset: 2px;
 }
 /* logos sit on a white tile so the brand colours stay true on glass */
 .bm-logo {
@@ -658,35 +644,34 @@
 #buy-modal-overlay .modal-card input {
   display: block; width: 100%; margin: 0; padding: 13px 15px;
   font-family: inherit; font-size: 1.5rem; font-weight: 600; letter-spacing: .06em; text-shadow: none;
-  color: #fff;
-  background: rgba(255, 255, 255, .1);
+  color: var(--color-text);
+  background: var(--bm-panel);
   border: 1px solid var(--bm-line); border-radius: 10px;
   -webkit-backdrop-filter: none; backdrop-filter: none;
   transition: border-color .15s ease, background-color .15s ease;
 }
-#buy-modal-overlay .modal-card input::placeholder { color: rgba(255, 255, 255, .6); opacity: 1; letter-spacing: .04em; font-weight: 400; }
+#buy-modal-overlay .modal-card input::placeholder { color: var(--color-text-muted); opacity: 1; letter-spacing: .04em; font-weight: 400; }
 #buy-modal-overlay .modal-card input:focus {
-  outline: none; border-color: #fff; background: rgba(255, 255, 255, .16); box-shadow: none;
+  outline: none; border-color: var(--color-primary); background: var(--color-surface); box-shadow: none;
 }
 .bm-error { margin: 8px 0 0; font-size: 1.1rem; line-height: 1.4; color: var(--status-danger); font-weight: 600; }
 .bm-hint { margin: 10px 0 0; font-size: 1.1rem; line-height: 1.5; color: var(--color-text-muted); }
 #buy-modal-overlay .btn.bm-pay {
   display: block; width: 100%; margin-top: 20px; padding: 14px 18px;
   font-family: inherit; font-size: 1.35rem; font-weight: 700; letter-spacing: .08em; text-shadow: none;
-  color: #12233d; background: #fff;
-  border: 0; border-radius: 10px; box-shadow: none;
+  color: var(--color-text); background: var(--bm-hover);
+  border: 1px solid var(--color-primary); border-radius: 10px; box-shadow: none;
   transition: background-color .15s ease;
 }
-#buy-modal-overlay .btn.bm-pay:active { background: #3fcfba; }
+#buy-modal-overlay .btn.bm-pay:active { background: var(--bm-hover); }
 
-/* Cancel / Close / Call support / Copy: the modal forces white text, but the theme gives these
-   buttons a pale background in light mode (white on pale blue is about 1.15:1). Same treatment as
-   the Pay button: near-white fill, dark navy text. */
+/* Cancel / close / support / copy buttons follow the current theme surface. */
 #buy-modal-overlay .modal-card .btn-secondary {
-  background: rgba(255, 255, 255, .92); color: #12233d; border: 0; text-shadow: none;
+  background: var(--color-surface-alt); color: var(--color-text);
+  border: 1px solid var(--bm-line); text-shadow: none;
   transition: background-color .15s ease;
 }
-#buy-modal-overlay .btn.bm-pay:disabled { opacity: .6; cursor: default; background: #fff; }
+#buy-modal-overlay .btn.bm-pay:disabled { opacity: .6; cursor: default; }
 
 /* step 3: loader (colours come from the variables set on the card; text uses the modal font) */
 .bm-progress { padding: 28px 20px 24px; }
