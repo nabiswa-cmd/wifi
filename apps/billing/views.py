@@ -362,9 +362,18 @@ def reconnect_by_code(request):
     if not payment:
         return fail("We couldn't find a completed payment with that code. Double-check it and try again.")
     if payment.status == Payment.Status.VERIFYING:
+        from .payment_services import process_customer_payment
+
+        process_customer_payment(payment.pk)
+        payment.refresh_from_db()
+    if payment.status == Payment.Status.VERIFYING:
         return fail(
             'We found this M-Pesa code, but payment confirmation is still in progress. '
             'Wait a few seconds and try again; do not pay again.'
+        )
+    if payment.status != Payment.Status.SUCCESS:
+        return fail(
+            'We could not confirm this payment yet. Please contact support and do not pay again.'
         )
 
     subscription = getattr(payment, 'subscription', None) or Subscription.objects.filter(

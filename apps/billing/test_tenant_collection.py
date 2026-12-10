@@ -150,6 +150,72 @@ class TenantCollectionCallbackTests(TestCase):
         self.assertEqual(len(audit.payload_sha256), 64)
         stk_query.assert_not_called()
 
+    @patch('apps.billing.payment_services.provision_customer_payment')
+    @patch('apps.billing.views.connect_payment_device', return_value=None)
+    @patch(
+        'apps.billing.payment_services.mpesa.stk_query',
+        return_value={
+            'ResponseCode': '0',
+            'ResultCode': '0',
+            'CheckoutRequestID': 'tenant-checkout-reconnect',
+        },
+    )
+    @patch(
+        'apps.billing.views.mpesa.stk_push',
+        return_value={
+            'CheckoutRequestID': 'tenant-checkout-reconnect',
+            'MerchantRequestID': 'tenant-merchant-reconnect',
+        },
+    )
+    def test_reconnect_retries_verification_for_a_stored_callback_receipt(
+        self, stk_push, stk_query, connect_device, provision_payment,
+    ):
+        self.client.post(
+            reverse('billing:initiate_purchase', args=[self.package.pk]),
+            {'phone_number': '0712345678', 'mac': 'AA:BB:CC:DD:EE:FF'},
+            HTTP_HOST=self.tenant.primary_domain,
+            secure=True,
+        )
+        payment = Payment.objects.get(checkout_request_id='tenant-checkout-reconnect')
+        callback = {
+            'Body': {
+                'stkCallback': {
+                    'CheckoutRequestID': payment.checkout_request_id,
+                    'ResultCode': 0,
+                    'CallbackMetadata': {
+                        'Item': [
+                            {'Name': 'Amount', 'Value': 100},
+                            {'Name': 'MpesaReceiptNumber', 'Value': 'RECN123456'},
+                        ],
+                    },
+                },
+            },
+        }
+        self.client.post(
+            '/api/mpesa/callback/',
+            data=json.dumps(callback),
+            content_type='application/json',
+            HTTP_HOST=self.tenant.primary_domain,
+            secure=True,
+        )
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                reverse('billing:reconnect'),
+                {'code': 'RECN123456', 'mac': 'AA:BB:CC:DD:EE:FF'},
+                HTTP_HOST=self.tenant.primary_domain,
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['success'])
+        stk_query.assert_called_once_with(payment.checkout_request_id)
+        connect_device.assert_called_once()
+        provision_payment.assert_called_once_with(payment.pk)
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.SUCCESS)
+        self.assertTrue(payment.subscription.is_currently_entitled())
+
     @patch('apps.billing.payment_services.mpesa.stk_query')
     @patch(
         'apps.billing.views.mpesa.stk_push',
