@@ -32,6 +32,7 @@ class CustomerPortalConfigurationForm(forms.ModelForm):
             'draft_layout',
             'draft_logo',
             'draft_background_image',
+            'draft_dark_background_image',
         )
         widgets = {
             'draft_payment_instructions': forms.Textarea(attrs={'rows': 3}),
@@ -41,11 +42,18 @@ class CustomerPortalConfigurationForm(forms.ModelForm):
         labels = {
             'draft_business_name': 'Business or ISP name',
             'draft_location': 'Business location',
+            'draft_background_image': 'Light-mode background image',
+            'draft_dark_background_image': 'Dark-mode background image',
         }
         help_texts = {
             'draft_logo': 'PNG, JPEG, or WEBP; maximum 2 MB. Images are re-encoded to remove metadata.',
             'draft_background_image': (
-                'PNG, JPEG, or WEBP; maximum 5 MB. The image is resized and re-encoded as JPEG.'
+                'Used in light mode. PNG, JPEG, or WEBP; maximum 5 MB. '
+                'The image is resized and re-encoded as JPEG.'
+            ),
+            'draft_dark_background_image': (
+                'Used in dark mode. PNG, JPEG, or WEBP; maximum 5 MB. '
+                'The image is resized and re-encoded as JPEG.'
             ),
             'draft_business_name': 'Shown on your tenant portal and footer. You can update it later.',
         }
@@ -72,11 +80,19 @@ class CustomerPortalConfigurationForm(forms.ModelForm):
             output_format='JPEG',
         )
 
+    def clean_draft_dark_background_image(self):
+        return self._clean_image(
+            'draft_dark_background_image',
+            max_size=MAX_PORTAL_BACKGROUND_SIZE,
+            max_pixels=MAX_PORTAL_BACKGROUND_PIXELS,
+            output_format='JPEG',
+        )
+
     def _clean_image(self, field_name, *, max_size, max_pixels, output_format):
         uploaded = self.cleaned_data.get(field_name)
         if not isinstance(uploaded, UploadedFile):
             return uploaded
-        label = 'background image' if field_name == 'draft_background_image' else 'logo'
+        label = 'logo' if field_name == 'draft_logo' else 'background image'
         size_limit_mb = max_size // (1024 * 1024)
         if uploaded.size > max_size:
             raise ValidationError(f'The {label} must be {size_limit_mb} MB or smaller.')

@@ -133,7 +133,7 @@ Legacy agent (only for routers that cannot use the VPN): choose **Legacy on-site
 Known limit: when access is stopped early, an already logged-in RADIUS session may stay online until its granted timeout, because disconnect (CoA) is not configured.
 
 ## 5. Customising the customer portal
-Under **Customer Portal** edit the business name, welcome message, payment instructions, terms, support phone/email/info, primary colour (six-digit hex such as `#0B5D58`), layout, logo (PNG, JPEG or WEBP, up to 2 MB) and portal background image (PNG, JPEG or WEBP, up to 5 MB). The business name uses a script style, and the published support phone appears in the portal footer and floating call button. Changes stay **drafts** until you publish; customers keep seeing the last published version.
+Under **Customer Portal** edit the business name, welcome message, payment instructions, terms, support phone/email/info, primary colour (six-digit hex such as `#0B5D58`), layout, logo (PNG, JPEG or WEBP, up to 2 MB), and separate light-mode and dark-mode portal backgrounds (PNG, JPEG or WEBP, up to 5 MB each). The draft preview follows the selected theme. The business name uses a script style, and the published support phone appears in the portal footer and floating call button. Changes stay **drafts** until you publish; customers keep seeing the last published version.
 
 ## 6. End-customer guide (what you can tell customers)
 1. Connect to the Wi-Fi; the portal opens (or visit it in a browser).

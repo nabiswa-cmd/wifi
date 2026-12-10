@@ -98,8 +98,10 @@ class CustomerPortalBuilderTests(TestCase):
         self.assertNotContains(response, 'Published greeting')
 
     def test_published_background_and_support_phone_render_for_their_tenant(self):
-        image_bytes = BytesIO()
-        Image.new('RGB', (12, 12), color=(18, 52, 86)).save(image_bytes, format='JPEG')
+        light_image_bytes = BytesIO()
+        dark_image_bytes = BytesIO()
+        Image.new('RGB', (12, 12), color=(220, 220, 220)).save(light_image_bytes, format='JPEG')
+        Image.new('RGB', (12, 12), color=(18, 35, 61)).save(dark_image_bytes, format='JPEG')
 
         with TemporaryDirectory() as media_root:
             with override_settings(MEDIA_ROOT=media_root):
@@ -117,8 +119,13 @@ class CustomerPortalBuilderTests(TestCase):
                         'draft_primary_color': '#123ABC',
                         'draft_layout': CustomerPortalConfiguration.Layout.CLASSIC,
                         'draft_background_image': SimpleUploadedFile(
-                            'portal-background.jpg',
-                            image_bytes.getvalue(),
+                            'portal-light-background.jpg',
+                            light_image_bytes.getvalue(),
+                            content_type='image/jpeg',
+                        ),
+                        'draft_dark_background_image': SimpleUploadedFile(
+                            'portal-dark-background.jpg',
+                            dark_image_bytes.getvalue(),
                             content_type='image/jpeg',
                         ),
                         'action': 'publish',
@@ -129,8 +136,20 @@ class CustomerPortalBuilderTests(TestCase):
                 self.assertEqual(response.status_code, 302)
 
                 configuration = CustomerPortalConfiguration.objects.get(tenant=self.tenant)
-                background_name = configuration.published_snapshot['background_image_name']
-                self.assertTrue(background_name.endswith('.jpg'))
+                light_background_name = configuration.published_snapshot['light_background_image_name']
+                dark_background_name = configuration.published_snapshot['dark_background_image_name']
+                self.assertTrue(light_background_name.endswith('.jpg'))
+                self.assertTrue(dark_background_name.endswith('.jpg'))
+                self.assertNotEqual(light_background_name, dark_background_name)
+
+                builder_response = self.client.get(
+                    reverse('core:portal_builder'),
+                    HTTP_HOST=self.tenant.primary_domain,
+                    secure=True,
+                )
+                self.assertContains(builder_response, 'Portal backgrounds')
+                self.assertContains(builder_response, 'Light-mode background image')
+                self.assertContains(builder_response, 'Dark-mode background image')
 
                 response = self.client.get('/', HTTP_HOST=self.tenant.primary_domain, secure=True)
                 html = response.content.decode()
@@ -143,10 +162,22 @@ class CustomerPortalBuilderTests(TestCase):
                 self.assertIn('support@portal-isp.example', footer)
                 self.assertIn('Nairobi', footer)
                 self.assertContains(response, 'Call tenant support')
-                self.assertContains(
-                    response,
-                    default_storage.url(background_name),
-                )
+                light_background_url = default_storage.url(light_background_name)
+                dark_background_url = default_storage.url(dark_background_name)
+                light_background_rules = html.split('html[data-theme="light"] body', 1)[1].split('}', 1)[0]
+                dark_background_rules = html.split('html[data-theme="dark"] body', 1)[1].split('}', 1)[0]
+                self.assertIn(light_background_url, light_background_rules)
+                self.assertNotIn(dark_background_url, light_background_rules)
+                self.assertIn(dark_background_url, dark_background_rules)
+                self.assertNotIn(light_background_url, dark_background_rules)
+                checkout_styles = html.rsplit(
+                    '<style id="checkout-modal-css">',
+                    1,
+                )[1].split('</style>', 1)[0]
+                self.assertIn('backdrop-filter: blur(6px)', checkout_styles)
+                self.assertIn('backdrop-filter: blur(24px)', checkout_styles)
+                self.assertIn('var(--color-bg)', checkout_styles)
+                self.assertIn('var(--color-surface)', checkout_styles)
                 self.assertContains(response, "font-family: 'Tangerine', cursive")
 
                 other_response = Client().get(
@@ -154,7 +185,8 @@ class CustomerPortalBuilderTests(TestCase):
                     HTTP_HOST=self.other_tenant.primary_domain,
                     secure=True,
                 )
-                self.assertNotContains(other_response, background_name)
+                self.assertNotContains(other_response, light_background_name)
+                self.assertNotContains(other_response, dark_background_name)
                 self.assertNotContains(other_response, '+254700000000')
 
     def test_portal_logo_rejects_non_raster_content(self):
@@ -200,11 +232,17 @@ class CustomerPortalBuilderTests(TestCase):
                     b'<svg xmlns="http://www.w3.org/2000/svg"></svg>',
                     content_type='image/svg+xml',
                 ),
+                'draft_dark_background_image': SimpleUploadedFile(
+                    'dark-background.svg',
+                    b'<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+                    content_type='image/svg+xml',
+                ),
             },
             instance=CustomerPortalConfiguration(tenant=self.tenant),
         )
         self.assertFalse(form.is_valid())
         self.assertIn('draft_background_image', form.errors)
+        self.assertIn('draft_dark_background_image', form.errors)
 
     def test_portal_logo_accepts_and_reencodes_supported_raster_content(self):
         image_bytes = BytesIO()

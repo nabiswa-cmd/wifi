@@ -104,6 +104,11 @@ class CustomerPortalConfiguration(TenantOwnedModel):
         blank=True,
         null=True,
     )
+    draft_dark_background_image = models.ImageField(
+        upload_to='tenant_portals/draft/backgrounds/',
+        blank=True,
+        null=True,
+    )
     published_snapshot = models.JSONField(default=dict, blank=True)
     published_at = models.DateTimeField(blank=True, null=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -130,8 +135,11 @@ class CustomerPortalConfiguration(TenantOwnedModel):
             'primary_color': self.draft_primary_color,
             'layout': self.draft_layout,
             'logo_name': self.draft_logo.name if self.draft_logo else '',
-            'background_image_name': (
+            'light_background_image_name': (
                 self.draft_background_image.name if self.draft_background_image else ''
+            ),
+            'dark_background_image_name': (
+                self.draft_dark_background_image.name if self.draft_dark_background_image else ''
             ),
         }
         self.published_at = timezone.now()

@@ -25,9 +25,15 @@ def landing(request):
     published_portal = dict(configuration.published_snapshot) if configuration else {}
     logo_name = published_portal.pop('logo_name', '')
     published_portal['logo_url'] = default_storage.url(logo_name) if logo_name else ''
-    background_image_name = published_portal.pop('background_image_name', '')
-    published_portal['background_image_url'] = (
-        default_storage.url(background_image_name) if background_image_name else ''
+    light_background_image_name = published_portal.pop('light_background_image_name', '')
+    legacy_background_image_name = published_portal.pop('background_image_name', '')
+    light_background_image_name = light_background_image_name or legacy_background_image_name
+    dark_background_image_name = published_portal.pop('dark_background_image_name', '')
+    published_portal['light_background_image_url'] = (
+        default_storage.url(light_background_image_name) if light_background_image_name else ''
+    )
+    published_portal['dark_background_image_url'] = (
+        default_storage.url(dark_background_image_name) if dark_background_image_name else ''
     )
     try:
         from apps.loyalty.models import LoyaltyConfig
