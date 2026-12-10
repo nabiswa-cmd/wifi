@@ -44,7 +44,7 @@
         {% else %}
           <img src="{% static 'images/logo-mark.png' %}" alt="{{ branding.business_name|default:'LOGIC ISP' }}">
         {% endif %}
-        <span style="font-size:1.35rem; font-weight:800; line-height:1;">{{ branding.business_name|default:"LOGIC ISP" }}</span>
+        <span class="site-business-name" style="font-weight:400; line-height:1;">{{ branding.business_name|default:"LOGIC ISP" }}</span>
       </div>
       <button class="theme-toggle" id="theme-toggle-btn" onclick="toggleNabiswaTheme()" title="Toggle theme" aria-label="Toggle light and dark theme">
         <svg id="icon-sun" class="theme-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -69,7 +69,7 @@
       {% block content %}{% endblock %}
     </main>
 
-    {% if request.resolver_match.namespace == 'customers' and request.resolver_match.url_name == 'landing' %}
+    {% if is_customer_portal_landing %}
     <footer class="site-footer">
       <div class="footer-grid">
 
@@ -85,12 +85,14 @@
 
         <div class="footer-col">
           <h5 class="footer-heading">Get In Touch</h5>
-          {% if branding.phone_number %}
-          <a href="tel:{{ branding.phone_number }}" class="footer-link">
+          {% with support_phone=published_portal.support_phone|default:branding.phone_number %}
+          {% if support_phone %}
+          <a href="tel:{{ support_phone }}" class="footer-link">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
-            {{ branding.phone_number }}
+            {{ support_phone }}
           </a>
           {% endif %}
+          {% endwith %}
           {% if branding.email %}<a href="mailto:{{ branding.email }}" class="footer-link">{{ branding.email }}</a>{% endif %}
           {% if branding.location %}<p class="footer-link">{{ branding.location }}</p>{% endif %}
           <p class="footer-support">{{ branding.support_info }}</p>
@@ -100,7 +102,7 @@
           <h5 class="footer-heading">Quick Links</h5>
           <a href="#package" class="footer-link">Packages</a>
           <a href="#reconnect" class="footer-link">Reconnect / Voucher</a>
-          {% if branding.phone_number %}<a href="tel:{{ branding.phone_number }}" class="footer-link">Support</a>{% endif %}
+          {% with support_phone=published_portal.support_phone|default:branding.phone_number %}{% if support_phone %}<a href="tel:{{ support_phone }}" class="footer-link">Support</a>{% endif %}{% endwith %}
           <a href="{% url 'privacy_policy' %}" class="footer-link">Privacy</a>
           <a href="{% url 'terms_of_service' %}" class="footer-link">Terms</a>
         </div>
@@ -114,11 +116,13 @@
     {% endif %}
   </div>
 
-  {% if branding.phone_number and request.resolver_match.namespace == 'customers' and request.resolver_match.url_name == 'landing' %}<div class="fab-stack" aria-label="Contact options">
-    <a class="fab fab-call" href="tel:{{ branding.phone_number }}" title="Call" aria-label="Call">
+  {% with support_phone=published_portal.support_phone|default:branding.phone_number %}
+  {% if support_phone and is_customer_portal_landing %}<div class="fab-stack" aria-label="Contact options">
+    <a class="fab fab-call" href="tel:{{ support_phone }}" title="Call tenant support" aria-label="Call tenant support">
       <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
     </a>
   </div>{% endif %}
+  {% endwith %}
 
   <script src="{% static 'js/theme.js' %}"></script>
   <script src="{% static 'js/signal-buttons.js' %}?v=1"></script>

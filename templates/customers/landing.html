@@ -2,6 +2,28 @@
 {% extends "base.html" %}
 {% load static %}
 {% block title %}{{ branding.business_name }} &middot; Get Connected{% endblock %}
+{% block extra_head %}
+{{ block.super }}
+<style>
+  .portal-business-name, .site-business-name, .footer-brand-name {
+    font-family: 'Tangerine', cursive;
+    font-weight: 400;
+  }
+  .portal-business-name { font-size: clamp(3rem, 8vw, 4.4rem) !important; }
+  .site-business-name { font-size: 2rem !important; }
+  .footer-brand-name { font-size: 1.8rem !important; }
+  {% if published_portal.background_image_url %}
+  body {
+    background-image:
+      linear-gradient(rgba(12, 18, 24, .38), rgba(12, 18, 24, .38)),
+      url("{{ published_portal.background_image_url }}");
+    background-position: center;
+    background-size: cover;
+    background-attachment: fixed;
+  }
+  {% endif %}
+</style>
+{% endblock %}
 {% block content %}
 {% if published_portal.primary_color %}
 <style>:root { --color-primary: {{ published_portal.primary_color }}; }</style>
@@ -22,7 +44,7 @@
     {% if published_portal.logo_url %}
       <img src="{{ published_portal.logo_url }}" alt="{{ branding.business_name|default:'LOGIC ISP' }}" style="width:56px;height:56px;object-fit:contain;">
     {% elif not branding.logo %}<img src="{% static 'images/logo-mark.png' %}" alt="LOGIC ISP" style="width:56px;height:56px;object-fit:contain;">{% endif %}
-    <h1 style="font-size:2.7rem; font-weight:800; line-height:1; margin:0;">{{ branding.business_name|default:"LOGIC ISP" }}</h1>
+    <h1 class="portal-business-name" style="line-height:1; margin:0;">{{ branding.business_name|default:"LOGIC ISP" }}</h1>
   </div>
   <p style="color:var(--color-text-muted);">{{ published_portal.welcome_message|default:branding.portal_message }}</p>
   {% if published_portal.payment_instructions %}
@@ -30,13 +52,6 @@
   {% endif %}
   {% if published_portal.terms %}
     <details class="portal-terms"><summary>Terms of service</summary><p>{{ published_portal.terms|linebreaksbr }}</p></details>
-  {% endif %}
-  {% if published_portal.support_phone or published_portal.support_email or published_portal.support_info %}
-    <div class="portal-support">
-      {% if published_portal.support_phone %}<a href="tel:{{ published_portal.support_phone }}">{{ published_portal.support_phone }}</a>{% endif %}
-      {% if published_portal.support_email %}<a href="mailto:{{ published_portal.support_email }}">{{ published_portal.support_email }}</a>{% endif %}
-      {% if published_portal.support_info %}<p>{{ published_portal.support_info|linebreaksbr }}</p>{% endif %}
-    </div>
   {% endif %}
   <p style="font-size:.85rem;">
     Already paid, or have a voucher?

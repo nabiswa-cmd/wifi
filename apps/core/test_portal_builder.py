@@ -1,5 +1,7 @@
 from io import BytesIO
+from tempfile import TemporaryDirectory
 
+from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
@@ -95,6 +97,66 @@ class CustomerPortalBuilderTests(TestCase):
         response = Client().get('/', HTTP_HOST=self.other_tenant.primary_domain, secure=True)
         self.assertNotContains(response, 'Published greeting')
 
+    def test_published_background_and_support_phone_render_for_their_tenant(self):
+        image_bytes = BytesIO()
+        Image.new('RGB', (12, 12), color=(18, 52, 86)).save(image_bytes, format='JPEG')
+
+        with TemporaryDirectory() as media_root:
+            with override_settings(MEDIA_ROOT=media_root):
+                response = self.client.post(
+                    reverse('core:portal_builder'),
+                    {
+                        'draft_business_name': 'Portal ISP Script',
+                        'draft_welcome_message': 'Welcome',
+                        'draft_payment_instructions': '',
+                        'draft_terms': '',
+                        'draft_support_phone': '+254700000000',
+                        'draft_support_email': 'support@portal-isp.example',
+                        'draft_support_info': '',
+                        'draft_location': 'Nairobi',
+                        'draft_primary_color': '#123ABC',
+                        'draft_layout': CustomerPortalConfiguration.Layout.CLASSIC,
+                        'draft_background_image': SimpleUploadedFile(
+                            'portal-background.jpg',
+                            image_bytes.getvalue(),
+                            content_type='image/jpeg',
+                        ),
+                        'action': 'publish',
+                    },
+                    HTTP_HOST=self.tenant.primary_domain,
+                    secure=True,
+                )
+                self.assertEqual(response.status_code, 302)
+
+                configuration = CustomerPortalConfiguration.objects.get(tenant=self.tenant)
+                background_name = configuration.published_snapshot['background_image_name']
+                self.assertTrue(background_name.endswith('.jpg'))
+
+                response = self.client.get('/', HTTP_HOST=self.tenant.primary_domain, secure=True)
+                html = response.content.decode()
+                footer_start = html.index('<footer class="site-footer">')
+                footer_end = html.index('</footer>', footer_start)
+                footer = html[footer_start:footer_end]
+                self.assertNotIn('+254700000000', html[:footer_start])
+                self.assertNotIn('support@portal-isp.example', html[:footer_start])
+                self.assertIn('+254700000000', footer)
+                self.assertIn('support@portal-isp.example', footer)
+                self.assertIn('Nairobi', footer)
+                self.assertContains(response, 'Call tenant support')
+                self.assertContains(
+                    response,
+                    default_storage.url(background_name),
+                )
+                self.assertContains(response, "font-family: 'Tangerine', cursive")
+
+                other_response = Client().get(
+                    '/',
+                    HTTP_HOST=self.other_tenant.primary_domain,
+                    secure=True,
+                )
+                self.assertNotContains(other_response, background_name)
+                self.assertNotContains(other_response, '+254700000000')
+
     def test_portal_logo_rejects_non_raster_content(self):
         configuration = CustomerPortalConfiguration(tenant=self.tenant)
         form = CustomerPortalConfigurationForm(
@@ -119,6 +181,30 @@ class CustomerPortalBuilderTests(TestCase):
         )
         self.assertFalse(form.is_valid())
         self.assertIn('draft_logo', form.errors)
+
+    def test_portal_background_rejects_non_raster_content(self):
+        form = CustomerPortalConfigurationForm(
+            data={
+                'draft_welcome_message': '',
+                'draft_payment_instructions': '',
+                'draft_terms': '',
+                'draft_support_phone': '',
+                'draft_support_email': '',
+                'draft_support_info': '',
+                'draft_primary_color': '#0B5D58',
+                'draft_layout': CustomerPortalConfiguration.Layout.CLASSIC,
+            },
+            files={
+                'draft_background_image': SimpleUploadedFile(
+                    'background.svg',
+                    b'<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+                    content_type='image/svg+xml',
+                ),
+            },
+            instance=CustomerPortalConfiguration(tenant=self.tenant),
+        )
+        self.assertFalse(form.is_valid())
+        self.assertIn('draft_background_image', form.errors)
 
     def test_portal_logo_accepts_and_reencodes_supported_raster_content(self):
         image_bytes = BytesIO()

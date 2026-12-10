@@ -25,6 +25,10 @@ def landing(request):
     published_portal = dict(configuration.published_snapshot) if configuration else {}
     logo_name = published_portal.pop('logo_name', '')
     published_portal['logo_url'] = default_storage.url(logo_name) if logo_name else ''
+    background_image_name = published_portal.pop('background_image_name', '')
+    published_portal['background_image_url'] = (
+        default_storage.url(background_image_name) if background_image_name else ''
+    )
     try:
         from apps.loyalty.models import LoyaltyConfig
         from apps.loyalty.services import plain_decimal
@@ -36,6 +40,7 @@ def landing(request):
     return render(request, 'customers/landing.html', {
         'loyalty_enabled': loyalty_enabled,
         'loyalty_ksh_per_point': loyalty_ksh_per_point,
+        'is_customer_portal_landing': True,
         'packages': packages,
         'published_portal': published_portal,
         'hotspot_mac': request.GET.get('mac', ''),
