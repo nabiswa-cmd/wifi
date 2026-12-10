@@ -19,6 +19,9 @@
       <a href="{% url 'core:platform_billing' %}" class="{% if request.resolver_match.url_name == 'platform_billing' %}active{% endif %}">Platform Subscription</a>
       <a href="{% url 'core:team' %}" class="{% if request.resolver_match.url_name == 'team' or request.resolver_match.url_name == 'update_team_member' %}active{% endif %}">Team access</a>
       {% endif %}
+      {% if tenant_role == 'SUPER_ADMIN' %}
+      <a href="{% url 'core:shareholder_management' %}" class="{% if request.resolver_match.url_name == 'shareholder_management' %}active{% endif %}">Shareholder Management</a>
+      {% endif %}
       {% if tenant_features.SHAREHOLDERS %}
       {% if tenant_role == 'SUPER_ADMIN' or tenant_role == 'SHAREHOLDER' %}
       <a href="{% url 'core:revenue_dashboard' %}" class="{% if request.resolver_match.url_name == 'revenue_dashboard' %}active{% endif %}">Revenue</a>
@@ -32,7 +35,7 @@
         {% if feedback_new_count %}<span class="sidebar-badge">{{ feedback_new_count }}</span>{% endif %}
       </a>
       {% endif %}
-      {% if tenant_features.SHAREHOLDERS and tenant_role == 'SUPER_ADMIN' %}
+      {% if tenant_role == 'SUPER_ADMIN' %}
       <a href="{% url 'core:shareholder_activity' %}" class="{% if request.resolver_match.url_name == 'shareholder_activity' %}active{% endif %}">Shareholder Activity</a>
       {% endif %}
       <div class="sidebar-section">Customers &amp; billing</div>

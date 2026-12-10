@@ -7,6 +7,7 @@ records that already exist, so it can never drift out of sync:
 
     wallet = successful M-Pesa revenue (since tracking began)
            - subscriptions paid        (closed EarningsPeriod.subscription_cost)
+           - recorded business expenses
            - withdrawals paid          (WithdrawalRequest status=PAID)
            - profit payouts paid       (ShareholderPayout status=PAID)
            +/- manual adjustments      (WalletAdjustment)
@@ -29,6 +30,7 @@ ZERO = Decimal('0.00')
 
 KIND_LABELS = {
     'SUBSCRIPTION': 'Subscription paid',
+    'EXPENSE': 'Business expense',
     'WITHDRAWAL': 'Shareholder withdrawal',
     'PAYOUT': 'Profit payout',
     'ADJUSTMENT': 'Balance adjustment',
@@ -55,13 +57,20 @@ def _revenue(origin, until=None):
 
 def _events(origin):
     """Every non-revenue movement of money, oldest first. amount is signed (negative = money out)."""
-    from apps.billing.models import EarningsPeriod, ShareholderPayout, WalletAdjustment, WithdrawalRequest
+    from apps.billing.models import (
+        BusinessExpense, EarningsPeriod, ShareholderPayout, WalletAdjustment, WithdrawalRequest,
+    )
 
     events = []
     for p in EarningsPeriod.objects.filter(tenant_id=origin.tenant_id, end_at__isnull=False):
         if p.subscription_cost:
             events.append({'when': p.end_at, 'kind': 'SUBSCRIPTION', 'amount': -p.subscription_cost,
                            'detail': p.label, 'shareholder': None})
+    for expense in BusinessExpense.objects.filter(
+        tenant_id=origin.tenant_id, period__start_at__gte=origin.start_at,
+    ).select_related('period'):
+        events.append({'when': expense.created_at, 'kind': 'EXPENSE', 'amount': -expense.amount,
+                       'detail': expense.description, 'shareholder': None})
     for w in WithdrawalRequest.objects.filter(
         tenant_id=origin.tenant_id,
         status=WithdrawalRequest.Status.PAID,
@@ -92,14 +101,16 @@ def wallet_summary():
     revenue = _revenue(origin)
     adjustments = sum((e['amount'] for e in events if e['kind'] == 'ADJUSTMENT'), ZERO)
     subscriptions, withdrawals, payouts = total('SUBSCRIPTION'), total('WITHDRAWAL'), total('PAYOUT')
+    expenses = total('EXPENSE')
     return {
         'tracking_since': origin.start_at,
         'revenue': revenue,
         'subscriptions': subscriptions,
+        'expenses': expenses,
         'withdrawals': withdrawals,
         'payouts': payouts,
         'adjustments': adjustments,
-        'balance': revenue - subscriptions - withdrawals - payouts + adjustments,
+        'balance': revenue - subscriptions - expenses - withdrawals - payouts + adjustments,
     }
 
 
@@ -135,12 +146,12 @@ def ledger_rows(show_amounts, limit=30):
     return out
 
 
-def shareholder_balance(sh, origin=None, current_profit=None):
+def shareholder_balance(sh, origin=None):
     """
     One shareholder's running balance across ALL cycles - it does not reset
     when a new cycle starts.
 
-        earned    = frozen earnings of every closed cycle + live earnings of the open one
+        earned    = frozen earnings from cycles closed after subscription payment
         withdrawn = approved withdrawals + profit paid with "Pay all shareholders"
         pending   = withdrawal requests still awaiting a decision
         remaining = earned - withdrawn
@@ -148,14 +159,12 @@ def shareholder_balance(sh, origin=None, current_profit=None):
 
     Only cycles the system has tracked count (same cutoff as the wallet).
     """
-    from apps.billing.models import EarningsPeriod, Shareholder, ShareholderPayout, WithdrawalRequest
+    from apps.billing.models import Shareholder, ShareholderPayout, WithdrawalRequest
 
     origin = origin or _origin()
-    if current_profit is None:
-        current_profit = Shareholder.distributable_profit(EarningsPeriod.current().compute_revenue())
 
     closed_earned = sh.payouts.filter(tenant_id=sh.tenant_id).aggregate(t=Sum('earnings'))['t'] or ZERO
-    earned = closed_earned + sh.earnings_for(current_profit)
+    earned = closed_earned
     wd_paid = sh.withdrawal_requests.filter(
         tenant_id=sh.tenant_id,
         status=WithdrawalRequest.Status.PAID, period_start__gte=origin.start_date,
@@ -179,13 +188,12 @@ def shareholder_balance(sh, origin=None, current_profit=None):
 
 def shareholder_rows():
     """Admin-only: every active shareholder's balance, plus column totals."""
-    from apps.billing.models import EarningsPeriod, Shareholder
+    from apps.billing.models import Shareholder
 
     origin = _origin()
-    current_profit = Shareholder.distributable_profit(EarningsPeriod.current().compute_revenue())
     rows = []
     for sh in Shareholder.objects.filter(tenant_id=origin.tenant_id, is_active=True).select_related('user'):
-        row = shareholder_balance(sh, origin, current_profit)
+        row = shareholder_balance(sh, origin)
         row['shareholder'] = sh
         rows.append(row)
     totals = {k: sum((r[k] for r in rows), ZERO) for k in ('earned', 'withdrawn', 'pending', 'remaining')}
@@ -263,7 +271,9 @@ def shareholder_transactions(sh):
 
     origin = _origin()
     current = EarningsPeriod.current()
-    live_profit = Shareholder.distributable_profit(current.compute_revenue())
+    live_profit = Shareholder.distributable_profit(
+        current.compute_revenue(), expenses=current.expense_total(),
+    )
 
     events = []
     for po in sh.payouts.filter(tenant_id=sh.tenant_id).select_related('period'):
@@ -280,8 +290,8 @@ def shareholder_transactions(sh):
             'detail': f'Withdrawal to {w.payment_phone}', 'moves': paid,
         })
     live = sh.earnings_for(live_profit)
-    events.append({'when': timezone.now(), 'kind': 'EARNING', 'amount': live, 'status': 'In progress',
-                   'detail': f'{current.label} (so far)', 'moves': True})
+    events.append({'when': timezone.now(), 'kind': 'EARNING', 'amount': live, 'status': 'Pending cycle close',
+                   'detail': f'{current.label} (projected; available after subscription is paid)', 'moves': False})
 
     events.sort(key=lambda e: e['when'])
     balance = ZERO
@@ -302,8 +312,10 @@ def period_records():
     live_revenue = current.compute_revenue()
     out.append({
         'period': current, 'in_progress': True, 'revenue': live_revenue,
-        'subscription_cost': None,
-        'profit': Shareholder.distributable_profit(live_revenue), 'paid_out': None, 'status': 'In progress',
+        'subscription_cost': None, 'expenses': current.expense_total(),
+        'profit': Shareholder.distributable_profit(
+            live_revenue, expenses=current.expense_total(),
+        ), 'paid_out': None, 'status': 'In progress',
     })
     from apps.core.models import SystemSettings
     out[0]['subscription_cost'] = SystemSettings.load().subscription_cost
@@ -319,7 +331,8 @@ def period_records():
         unpaid = p.payouts.filter(status=ShareholderPayout.Status.PENDING).exists()
         out.append({
             'period': p, 'in_progress': False, 'revenue': p.revenue,
-            'subscription_cost': p.subscription_cost, 'profit': p.distributable_profit,
+            'subscription_cost': p.subscription_cost, 'expenses': p.operating_expenses,
+            'profit': p.distributable_profit,
             'paid_out': wd + pay, 'status': 'Awaiting payout' if unpaid else 'Paid',
         })
     return out

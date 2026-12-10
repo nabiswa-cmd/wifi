@@ -17,7 +17,9 @@ from apps.billing.models import (
 from apps.core.models import SystemSettings
 from apps.customers.models import Customer
 from apps.packages.models import InternetPackage
+from apps.platform.models import FeatureFlag, TenantFeatureOverride
 from apps.platform.test_utils import login_as_platform_owner
+from apps.tenants.models import Tenant
 
 
 def _make_user(username, role_name, email=''):
@@ -27,8 +29,23 @@ def _make_user(username, role_name, email=''):
     return user
 
 
+@override_settings(
+    ALLOWED_HOSTS=['logicisp.test', '.logicisp.test', 'testserver'],
+    PLATFORM_BASE_DOMAIN='logicisp.test',
+    PLATFORM_ADMIN_HOST='admin.logicisp.test',
+    PLATFORM_DEFAULT_TENANT_SLUG='logic-isp',
+    SECURE_SSL_REDIRECT=False,
+)
 class BillingCycleTests(TestCase):
     def setUp(self):
+        tenant = Tenant.objects.get(slug='logic-isp')
+        tenant.primary_domain = 'logic-isp.logicisp.test'
+        tenant.save(update_fields=['primary_domain'])
+        self.client.defaults['HTTP_HOST'] = tenant.primary_domain
+        flag = FeatureFlag.objects.get(key='SHAREHOLDERS')
+        TenantFeatureOverride.objects.update_or_create(
+            tenant=tenant, flag=flag, defaults={'enabled': True},
+        )
         SystemSettings.objects.update_or_create(pk=1, defaults={
             'total_capital': Decimal('1000'), 'subscription_cost': Decimal('500'),
         })
@@ -151,6 +168,8 @@ class BillingCycleTests(TestCase):
         self.assertEqual(resp.status_code, 404)
 
     def test_withdrawal_limit_uses_current_cycle(self):
+        self._login(self.admin)
+        self.client.post(reverse('core:subscribe_new_period'))
         self._login(self.sh_user)
         self.client.post(reverse('core:request_withdrawal'), {'amount': '900', 'payment_phone': '0712'})
         self.assertEqual(WithdrawalRequest.objects.count(), 1)
@@ -229,10 +248,25 @@ class VoucherConnectTimingTests(TestCase):
         self.assertEqual(MikroTikJob.objects.filter(job_type='BYPASS_MAC', status='PENDING').count(), 1)
 
 
+@override_settings(
+    ALLOWED_HOSTS=['logicisp.test', '.logicisp.test', 'testserver'],
+    PLATFORM_BASE_DOMAIN='logicisp.test',
+    PLATFORM_ADMIN_HOST='admin.logicisp.test',
+    PLATFORM_DEFAULT_TENANT_SLUG='logic-isp',
+    SECURE_SSL_REDIRECT=False,
+)
 class FinanceTests(TestCase):
     """Wallet maths, shareholder balances, records table, and who may see what."""
 
     def setUp(self):
+        tenant = Tenant.objects.get(slug='logic-isp')
+        tenant.primary_domain = 'logic-isp.logicisp.test'
+        tenant.save(update_fields=['primary_domain'])
+        self.client.defaults['HTTP_HOST'] = tenant.primary_domain
+        flag = FeatureFlag.objects.get(key='SHAREHOLDERS')
+        TenantFeatureOverride.objects.update_or_create(
+            tenant=tenant, flag=flag, defaults={'enabled': True},
+        )
         SystemSettings.objects.update_or_create(pk=1, defaults={
             'total_capital': Decimal('1000'), 'subscription_cost': Decimal('500'),
         })
@@ -293,6 +327,7 @@ class FinanceTests(TestCase):
         other = _make_user('sh2', 'SHAREHOLDER', 'sh2@example.com')
         Shareholder.objects.create(user=other, full_name='Other', contribution=Decimal('0'))
         c = Client()
+        c.defaults['HTTP_HOST'] = 'logic-isp.logicisp.test'
         c.force_login(other)
         html = c.get(reverse('core:revenue_dashboard')).content.decode()
         self.assertIn('Company Wallet', html)
@@ -335,17 +370,32 @@ class FinanceTests(TestCase):
         self.assertEqual(fin.wallet_summary()['balance'], Decimal('4222.50'))
         from django.test import Client
         c = Client()
+        c.defaults['HTTP_HOST'] = 'logic-isp.logicisp.test'
         c.force_login(self.sh_user)
         html = c.get(reverse('core:revenue_dashboard')).content.decode()
         self.assertNotIn('777.50', html)
         self.assertIn('Balance adjustment', html)
 
 
+@override_settings(
+    ALLOWED_HOSTS=['logicisp.test', '.logicisp.test', 'testserver'],
+    PLATFORM_BASE_DOMAIN='logicisp.test',
+    PLATFORM_ADMIN_HOST='admin.logicisp.test',
+    PLATFORM_DEFAULT_TENANT_SLUG='logic-isp',
+    SECURE_SSL_REDIRECT=False,
+)
 class CarryOverBalanceTests(TestCase):
     """Available-to-withdraw is a running balance: a new cycle must not reset it."""
 
     def setUp(self):
         from django.test import Client
+        tenant = Tenant.objects.get(slug='logic-isp')
+        tenant.primary_domain = 'logic-isp.logicisp.test'
+        tenant.save(update_fields=['primary_domain'])
+        flag = FeatureFlag.objects.get(key='SHAREHOLDERS')
+        TenantFeatureOverride.objects.update_or_create(
+            tenant=tenant, flag=flag, defaults={'enabled': True},
+        )
         SystemSettings.objects.update_or_create(pk=1, defaults={
             'total_capital': Decimal('1000'), 'subscription_cost': Decimal('500'),
         })
@@ -359,6 +409,8 @@ class CarryOverBalanceTests(TestCase):
                                    amount=5000, status=Payment.Status.SUCCESS)
         Payment.objects.filter(pk=p.pk).update(created_at=timezone.now() - dt.timedelta(days=5))
         self.admin_client, self.sh_client = Client(), Client()
+        self.admin_client.defaults['HTTP_HOST'] = tenant.primary_domain
+        self.sh_client.defaults['HTTP_HOST'] = tenant.primary_domain
         self.admin_client.force_login(self.admin)
         self.sh_client.force_login(self.sh_user)
 
@@ -366,9 +418,9 @@ class CarryOverBalanceTests(TestCase):
         return self.sh_client.get(reverse('core:revenue_dashboard')).context['available_to_withdraw']
 
     def test_available_survives_subscribe(self):
-        self.assertEqual(self._available(), Decimal('4500.00'))        # 5000 - 500 subscription
+        self.assertEqual(self._available(), Decimal('0.00'))           # open-cycle profit is not withdrawable
         self.admin_client.post(reverse('core:subscribe_new_period'))   # brand-new cycle, 0 revenue
-        self.assertEqual(self._available(), Decimal('4500.00'))        # NOT reset to 0
+        self.assertEqual(self._available(), Decimal('4500.00'))        # closed-cycle profit remains available
 
     def test_can_withdraw_last_cycles_money_in_new_cycle_but_not_more(self):
         self.admin_client.post(reverse('core:subscribe_new_period'))
@@ -382,6 +434,7 @@ class CarryOverBalanceTests(TestCase):
         self.assertEqual(self._available(), Decimal('0.00'))
 
     def test_rejected_request_frees_the_balance_again(self):
+        self.admin_client.post(reverse('core:subscribe_new_period'))
         self.sh_client.post(reverse('core:request_withdrawal'), {'amount': '4000', 'payment_phone': '0712'})
         w = WithdrawalRequest.objects.get()
         self.admin_client.post(reverse('core:decide_withdrawal', args=[w.id]), {'action': 'reject', 'reason': 'no'})
@@ -403,6 +456,7 @@ class CarryOverBalanceTests(TestCase):
         self.assertEqual(fin.wallet_summary()['balance'], Decimal('0.00'))   # 5000 - 500 sub - 4000 - 500
 
     def test_pay_all_with_nothing_owed_does_not_email(self):
+        self.admin_client.post(reverse('core:subscribe_new_period'))
         self.sh_client.post(reverse('core:request_withdrawal'), {'amount': '4500', 'payment_phone': '0712'})
         w = WithdrawalRequest.objects.get()
         self.admin_client.post(reverse('core:decide_withdrawal', args=[w.id]), {'action': 'approve'})
@@ -431,10 +485,11 @@ class CarryOverBalanceTests(TestCase):
 
     def test_my_transactions_never_shows_another_shareholders_data(self):
         from django.test import Client
+        self.admin_client.post(reverse('core:subscribe_new_period'))
         self.sh_client.post(reverse('core:request_withdrawal'), {'amount': '1234', 'payment_phone': '0799888777'})
         other = _make_user('sh2', 'SHAREHOLDER', 'sh2@example.com')
         Shareholder.objects.create(user=other, full_name='Other', contribution=Decimal('0'))
-        c = Client(); c.force_login(other)
+        c = Client(); c.defaults['HTTP_HOST'] = 'logic-isp.logicisp.test'; c.force_login(other)
         html = c.get(reverse('core:my_transactions')).content.decode()
         self.assertNotIn('1234', html)
         self.assertNotIn('0799888777', html)
@@ -446,7 +501,7 @@ class CarryOverBalanceTests(TestCase):
         self.assertIn(reverse('core:my_transactions'), html)
         # staff with no shareholder record get redirected with a message, not a crash
         plain = _make_user('ops', 'OPERATOR', '')
-        c = Client(); c.force_login(plain)
+        c = Client(); c.defaults['HTTP_HOST'] = 'logic-isp.logicisp.test'; c.force_login(plain)
         self.assertEqual(c.get(reverse('core:my_transactions')).status_code, 403)
         # an admin who isn't a shareholder: no crash, redirected back
         resp = self.admin_client.get(reverse('core:my_transactions'))

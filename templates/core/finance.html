@@ -8,6 +8,7 @@
     <p style="color:var(--color-text-muted); font-size:.8rem; margin:2px 0 0;">Tracked since {{ wallet.tracking_since|date:"d M Y" }}</p></div>
   <div class="card"><h3>Revenue In</h3><p class="price">{{ branding.currency }} {{ wallet.revenue }}</p></div>
   <div class="card"><h3>Subscriptions Paid</h3><p class="price">{{ branding.currency }} {{ wallet.subscriptions }}</p></div>
+  <div class="card"><h3>Business Expenses</h3><p class="price">{{ branding.currency }} {{ wallet.expenses }}</p></div>
   <div class="card"><h3>Withdrawals Paid</h3><p class="price">{{ branding.currency }} {{ wallet.withdrawals }}</p></div>
   <div class="card"><h3>Profit Payouts Paid</h3><p class="price">{{ branding.currency }} {{ wallet.payouts }}</p></div>
   {% if wallet.adjustments %}<div class="card"><h3>Adjustments</h3><p class="price">{{ branding.currency }} {{ wallet.adjustments }}</p></div>{% endif %}
@@ -53,7 +54,7 @@
   <div style="overflow-x:auto;">
   <table style="width:100%;">
     <thead><tr>
-      <th style="text-align:left;">Cycle</th><th style="text-align:left;">Dates</th><th>Revenue</th><th>Subscription</th><th>Profit</th><th>Paid to shareholders</th><th>Status</th>
+      <th style="text-align:left;">Cycle</th><th style="text-align:left;">Dates</th><th>Revenue</th><th>Subscription</th><th>Expenses</th><th>Profit</th><th>Paid to shareholders</th><th>Status</th>
     </tr></thead>
     <tbody>
       {% for rec in records %}
@@ -62,6 +63,7 @@
         <td>{{ rec.period.start_date|date:"d M" }} &ndash; {% if rec.in_progress %}now{% else %}{{ rec.period.end_at|date:"d M Y" }}{% endif %}</td>
         <td style="text-align:right;">{{ branding.currency }} {{ rec.revenue }}</td>
         <td style="text-align:right;">{{ branding.currency }} {{ rec.subscription_cost }}</td>
+        <td style="text-align:right;">{{ branding.currency }} {{ rec.expenses }}</td>
         <td style="text-align:right; font-weight:700;">{{ branding.currency }} {{ rec.profit }}</td>
         <td style="text-align:right;">{% if rec.paid_out is None %}&mdash;{% else %}{{ branding.currency }} {{ rec.paid_out }}{% endif %}</td>
         <td>

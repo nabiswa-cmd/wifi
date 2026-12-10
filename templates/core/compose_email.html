@@ -29,7 +29,7 @@
       {% for sh in shareholders %}
       <label style="display:flex; align-items:center; gap:8px; padding:4px 0; font-size:.85rem;">
         <input type="checkbox" name="shareholder_ids" value="{{ sh.id }}" class="shareholder-checkbox">
-        {{ sh }} {% if not sh.user.email %}<span style="color:var(--status-danger); font-size:.75rem;">(no email on file)</span>{% endif %}
+        {{ sh }} {% if not sh.email and not sh.user.email %}<span style="color:var(--status-danger); font-size:.75rem;">(no email on file)</span>{% endif %}
       </label>
       {% empty %}
       <p style="margin:0; color:var(--color-text-muted); font-size:.85rem;">No shareholders on file yet.</p>

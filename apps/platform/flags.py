@@ -10,6 +10,10 @@ def feature_required(key):
         @wraps(view)
         def wrapped(request, *args, **kwargs):
             if not feature_enabled(getattr(request, 'tenant', None), key):
+                if key == 'SHAREHOLDERS' and view.__name__ == 'revenue_dashboard':
+                    from apps.tenants.roles import staff_role_name
+                    if staff_role_name(getattr(request, 'user', None)) == 'SUPER_ADMIN':
+                        return view(request, *args, **kwargs)
                 raise Http404
             return view(request, *args, **kwargs)
 

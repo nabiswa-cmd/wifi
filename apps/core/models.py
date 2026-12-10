@@ -32,11 +32,8 @@ class SystemSettings(TenantOwnedModel):
     currency = models.CharField(max_length=10, default='KES')
     timezone = models.CharField(max_length=64, default='Africa/Nairobi')
 
-    # Total capital/amount the business has spent/invested to date. Set
-    # once here (Company only, from the revenue portal or Django
-    # admin) so that Shareholder.save() can auto-derive each
-    # shareholder's percentage from their contribution instead of it
-    # being hand-entered and drifting out of sync.
+    # Total company capital tracker. Shareholder percentages are derived
+    # from the sum of shareholder contributions, not this separate figure.
     total_capital = models.DecimalField(max_digits=14, decimal_places=2, default=0)
 
     subscription_cost = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('5500.00'))

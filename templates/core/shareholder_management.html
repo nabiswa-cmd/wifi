@@ -1,0 +1,185 @@
+{% extends "core/admin_base.html" %}
+{% block title %}Shareholder Management &middot; {{ branding.business_name }}{% endblock %}
+{% block admin_title %}Shareholder Management{% endblock %}
+{% block admin_content %}
+
+<div class="card" style="margin-bottom:12px;">
+  <h3 style="margin-top:0;">Shareholder feature</h3>
+  <p style="color:var(--color-text-muted); margin-top:0;">
+    Turning this off hides shareholder revenue pages and stops new shareholder self-service requests.
+    Your shareholder records and payment history remain available here.
+  </p>
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="toggle_feature">
+    <input type="hidden" name="enabled" value="{% if not shareholders_enabled %}true{% else %}false{% endif %}">
+    <button class="btn" type="submit">
+      Turn shareholder feature {% if shareholders_enabled %}off{% else %}on{% endif %}
+    </button>
+    <strong style="margin-left:8px;">Currently {% if shareholders_enabled %}on{% else %}off{% endif %}</strong>
+  </form>
+</div>
+
+<div class="card" style="margin-bottom:12px;">
+  <h3 style="margin-top:0;">{{ period.label }} profit overview</h3>
+  <p>Revenue {{ branding.currency }} {{ current_revenue }}
+    &minus; subscription {{ branding.currency }} {{ subscription_cost }}
+    &minus; expenses {{ branding.currency }} {{ expense_total }}
+    = <strong>distributable profit {{ branding.currency }} {{ distributable_profit }}</strong>
+  </p>
+  <p style="color:var(--color-text-muted); font-size:.8rem;">
+    This is a projection for the open cycle. Earnings are finalized and become payable only after the subscription has been paid and the cycle is closed.
+  </p>
+  <a class="btn" href="{% url 'core:revenue_dashboard' %}">Open revenue and distribution</a>
+</div>
+
+<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr));">
+  <div class="card">
+    <h3 style="margin-top:0;">Add a shareholder</h3>
+    <p style="color:var(--color-text-muted); font-size:.85rem; margin-top:0;">
+      Share percentage is calculated from this investment and the total shareholder investment.
+      No login account is created.
+    </p>
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="add_shareholder">
+      <label>Full name</label>
+      <input type="text" name="full_name" maxlength="150" required>
+      <label>Email (optional)</label>
+      <input type="email" name="email">
+      <label>Investment ({{ branding.currency }})</label>
+      <input type="number" name="contribution" min="0.01" step="0.01" required>
+      <label>Share count (optional)</label>
+      <input type="number" name="share_quantity" min="0" step="1" value="0">
+      <label>Default payout phone (optional)</label>
+      <input type="tel" name="payment_phone">
+      <label>Default payout account name (optional)</label>
+      <input type="text" name="payment_account_name" maxlength="150">
+      <button class="btn" type="submit">Add shareholder</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0;">Record a business expense</h3>
+    <p style="color:var(--color-text-muted); font-size:.85rem; margin-top:0;">
+      Expenses reduce distributable profit for the open cycle, after the platform subscription fee.
+    </p>
+    <p><strong>Current cycle:</strong> {{ period.label }}</p>
+    <p><strong>Expenses recorded:</strong> {{ branding.currency }} {{ expense_total }}</p>
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="record_expense">
+      <label>Description</label>
+      <input type="text" name="description" maxlength="255" required>
+      <label>Amount ({{ branding.currency }})</label>
+      <input type="number" name="amount" min="0.01" step="0.01" required>
+      <button class="btn" type="submit">Record expense</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0;">Record a payout request</h3>
+    <p style="color:var(--color-text-muted); font-size:.85rem; margin-top:0;">
+      Use this for a request received outside the portal. Only earnings from cycles closed after paying the subscription
+      can be requested. The main admin still approves and marks it paid.
+    </p>
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="record_payout_request">
+      <label>Shareholder</label>
+      <select name="shareholder_id" required>
+        <option value="">Choose shareholder</option>
+        {% for shareholder in shareholders %}
+        {% if shareholder.is_active %}
+        <option value="{{ shareholder.id }}">{{ shareholder.full_name }} ({{ shareholder.percentage }}%)</option>
+        {% endif %}
+        {% endfor %}
+      </select>
+      <label>Amount ({{ branding.currency }})</label>
+      <input type="number" name="payout_amount" min="0.01" step="0.01" required>
+      <label>Payout phone</label>
+      <input type="tel" name="payment_phone" placeholder="Uses saved number if blank">
+      <label>Account name (optional)</label>
+      <input type="text" name="payment_account_name">
+      <label>Note (optional)</label>
+      <input type="text" name="note" maxlength="255">
+      <button class="btn" type="submit">Record request</button>
+    </form>
+  </div>
+</div>
+
+<div class="card" style="margin-top:12px;">
+  <h3 style="margin-top:0;">Shareholder register</h3>
+  <p><strong>Total shareholder investment:</strong> {{ branding.currency }} {{ total_investment }}</p>
+  <div style="overflow-x:auto;">
+    <table style="width:100%;">
+      <thead><tr><th style="text-align:left;">Shareholder</th><th>Investment</th><th>Shares</th><th>Ownership</th><th>Earned</th><th>Remaining</th></tr></thead>
+      <tbody>
+        {% for row in shareholder_rows %}
+        <tr>
+          <td>{{ row.shareholder.full_name }}{% if row.shareholder.email %}<div class="cust-sub">{{ row.shareholder.email }}</div>{% endif %}</td>
+          <td style="text-align:right;">{{ branding.currency }} {{ row.shareholder.contribution }}</td>
+          <td style="text-align:right;">{{ row.shareholder.share_quantity }}</td>
+          <td style="text-align:right;">{{ row.shareholder.percentage }}%</td>
+          <td style="text-align:right;">{{ branding.currency }} {{ row.earned }}</td>
+          <td style="text-align:right;">{{ branding.currency }} {{ row.remaining }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="6">No shareholders have been added.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card" style="margin-top:12px;">
+  <h3 style="margin-top:0;">Expense history</h3>
+  <div style="overflow-x:auto;">
+    <table style="width:100%;">
+      <thead><tr><th style="text-align:left;">Cycle</th><th style="text-align:left;">Description</th><th>Amount</th><th>Recorded by</th><th>When</th></tr></thead>
+      <tbody>
+        {% for expense in period_expenses %}
+        <tr><td>{{ expense.period.label }}</td><td>{{ expense.description }}</td><td style="text-align:right;">{{ branding.currency }} {{ expense.amount }}</td><td>{{ expense.created_by|default:"—" }}</td><td>{{ expense.created_at|date:"d M Y H:i" }}</td></tr>
+        {% empty %}
+        <tr><td colspan="5">No expenses recorded.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card" style="margin-top:12px;">
+  <h3 style="margin-top:0;">Payout request history</h3>
+  <div style="overflow-x:auto;">
+    <table style="width:100%;">
+      <thead><tr><th style="text-align:left;">Shareholder</th><th>Amount</th><th>Send to</th><th>Status</th><th>Requested by</th><th>When</th><th>Decision</th></tr></thead>
+      <tbody>
+        {% for payout in withdrawal_requests %}
+        <tr>
+          <td>{{ payout.shareholder.full_name }}</td>
+          <td style="text-align:right;">{{ branding.currency }} {{ payout.amount }}</td>
+          <td>{{ payout.payment_phone }}{% if payout.payment_account_name %} &middot; {{ payout.payment_account_name }}{% endif %}</td>
+          <td>{{ payout.get_status_display }}</td>
+          <td>{{ payout.requested_by|default:"Shareholder portal" }}</td>
+          <td>{{ payout.created_at|date:"d M Y H:i" }}</td>
+          <td>
+            {% if payout.status == 'PENDING' %}
+            <form method="post" action="{% url 'core:decide_withdrawal' payout.id %}" style="display:inline;">
+              {% csrf_token %}<input type="hidden" name="action" value="approve">
+              <button class="btn" type="submit">Approve &amp; mark paid</button>
+            </form>
+            <form method="post" action="{% url 'core:decide_withdrawal' payout.id %}" style="display:inline;">
+              {% csrf_token %}<input type="hidden" name="action" value="reject">
+              <button class="btn btn-secondary" type="submit">Reject</button>
+            </form>
+            {% else %}{{ payout.decided_at|date:"d M Y H:i" }}{% endif %}
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="7">No payout requests recorded.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

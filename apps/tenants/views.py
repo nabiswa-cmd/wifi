@@ -249,7 +249,7 @@ def _send_tenant_profile_notifications(request, tenant):
         for shareholder in Shareholder._base_manager.filter(
             tenant=tenant,
             is_active=True,
-        ).select_related('user')
+        ).filter(user__isnull=False).select_related('user')
     )
     recipients = {}
     for user in users:

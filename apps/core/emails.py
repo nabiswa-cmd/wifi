@@ -33,6 +33,14 @@ def _currency() -> str:
     return SystemSettings.load().currency or ''
 
 
+def _shareholder_contact(shareholder):
+    user = shareholder.user if shareholder.user_id else None
+    return (
+        shareholder.full_name or (user.get_username() if user else 'Shareholder'),
+        (shareholder.email or (user.email if user else '')).strip(),
+    )
+
+
 def _send(subject, message, recipient_list, fail_context='', heading=None):
     """
     Shared send wrapper. recipient_list entries that are blank are dropped
@@ -109,17 +117,17 @@ def send_withdrawal_approved_email(withdrawal):
     business = _business_name()
     currency = _currency()
     shareholder = withdrawal.shareholder
-    user = shareholder.user
+    name, email = _shareholder_contact(shareholder)
     subject = f'Your withdrawal request has been approved  {business}'
     message = (
-        f'Hi {shareholder.full_name or user.get_username()},\n\n'
+        f'Hi {name},\n\n'
         f'Your withdrawal request for {currency} {withdrawal.amount} has been approved and the '
         f'payment has been sent to {withdrawal.payment_phone}'
         f'{" (" + withdrawal.payment_account_name + ")" if withdrawal.payment_account_name else ""}.\n\n'
         f'Period: {withdrawal.period_start:%B %Y}\n\n'
         f'Thank you,\n{business}'
     )
-    _send(subject, message, [user.email], fail_context='withdrawal approved email')
+    _send(subject, message, [email], fail_context='withdrawal approved email')
 
 
 def send_withdrawal_rejected_email(withdrawal):
@@ -127,15 +135,15 @@ def send_withdrawal_rejected_email(withdrawal):
     business = _business_name()
     currency = _currency()
     shareholder = withdrawal.shareholder
-    user = shareholder.user
+    name, email = _shareholder_contact(shareholder)
     subject = f'Your withdrawal request was not approved  {business}'
     message = (
-        f'Hi {shareholder.full_name or user.get_username()},\n\n'
+        f'Hi {name},\n\n'
         f'Your withdrawal request for {currency} {withdrawal.amount} was not approved.\n'
         + (f'Reason: {withdrawal.rejection_reason}\n' if withdrawal.rejection_reason else '')
         + f'\nYou can submit a new request from your shareholder portal.\n\n{business}'
     )
-    _send(subject, message, [user.email], fail_context='withdrawal rejected email')
+    _send(subject, message, [email], fail_context='withdrawal rejected email')
 
 
 def send_new_withdrawal_admin_notification(withdrawal):
@@ -147,9 +155,10 @@ def send_new_withdrawal_admin_notification(withdrawal):
     business = _business_name()
     currency = _currency()
     shareholder = withdrawal.shareholder
+    name, _ = _shareholder_contact(shareholder)
     subject = f'New pending withdrawal request  {business}'
     message = (
-        f'{shareholder.full_name or shareholder.user.get_username()} has requested a withdrawal '
+        f'{name} has requested a withdrawal '
         f'of {currency} {withdrawal.amount} for {withdrawal.period_start:%B %Y}.\n\n'
         f'Send to: {withdrawal.payment_phone}'
         f'{" (" + withdrawal.payment_account_name + ")" if withdrawal.payment_account_name else ""}\n'
@@ -212,10 +221,11 @@ def send_share_increase_approved_email(increase_request):
     business = _business_name()
     currency = _currency()
     grown = increase_request.shareholder
+    name, _ = _shareholder_contact(grown)
     subject = f'Shareholding update  {business}'
     message = (
         f'This is to notify all shareholders that a share increase request from '
-        f'{grown.full_name or grown.user.get_username()} has been approved: '
+        f'{name} has been approved: '
         f'+{increase_request.share_quantity} share(s) funded by a contribution of '
         f'{currency} {increase_request.contribution_amount}.\n\n'
         'Total capital invested and every shareholder\'s percentage have been updated '
@@ -223,7 +233,7 @@ def send_share_increase_approved_email(increase_request):
         f'{business}'
     )
     recipients = [
-        sh.user.email
+        _shareholder_contact(sh)[1]
         for sh in Shareholder.objects.filter(is_active=True).select_related('user')
     ]
     _send(subject, message, recipients, fail_context='share increase approved email')
@@ -249,9 +259,8 @@ def send_profit_payout_email(payout):
     business = _business_name()
     currency = _currency()
     shareholder = payout.shareholder
-    user = shareholder.user
+    name, email = _shareholder_contact(shareholder)
     period = payout.period
-    name = shareholder.full_name or user.get_username()
     subject = f'Your {period.label} profit has been paid  {business}'
     message = (
         f'Hi {name},\n\n'
@@ -266,7 +275,7 @@ def send_profit_payout_email(payout):
         )
         + f'\nThank you for being part of {business}.\n{business}'
     )
-    _send(subject, message, [user.email], fail_context='profit payout email', heading=f'{period.label} paid')
+    _send(subject, message, [email], fail_context='profit payout email', heading=f'{period.label} paid')
 
 
 def timezone_date(value):

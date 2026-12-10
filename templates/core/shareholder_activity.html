@@ -11,8 +11,8 @@
       {% for sh in shareholders %}
       <tr>
         <td>{{ sh }}</td>
-        <td>{{ sh.user.username }}</td>
-        <td>{{ sh.user.last_login|date:"d M Y H:i"|default:"Never logged in" }}</td>
+        <td>{{ sh.user.username|default:"No login account" }}</td>
+        <td>{% if sh.user %}{{ sh.user.last_login|date:"d M Y H:i"|default:"Never logged in" }}{% else %}Not applicable{% endif %}</td>
         <td>{% if sh.is_active %}<span class="badge badge-success">Active</span>{% else %}<span class="badge badge-danger">Inactive</span>{% endif %}</td>
       </tr>
       {% empty %}

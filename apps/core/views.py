@@ -454,9 +454,12 @@ def revenue_dashboard(request):
     historical_labels = [p.label for p in past_periods]
     historical_totals = [float(p.revenue or 0) for p in past_periods]
 
-    distributable_profit = Shareholder.distributable_profit(company_revenue)
-    total_capital = SystemSettings.load().total_capital
+    distributable_profit = Shareholder.distributable_profit(
+        company_revenue, expenses=period.expense_total(),
+    )
+    total_capital = Shareholder.objects.aggregate(total=Sum('contribution'))['total'] or Decimal('0.00')
     subscription_cost = SystemSettings.load().subscription_cost
+    operating_expenses = period.expense_total()
 
     # Greeting for whoever just landed on the portal  varies with the time
     # of day, Africa/Nairobi local time either way the server is deployed.
@@ -480,6 +483,7 @@ def revenue_dashboard(request):
         'greeting': greeting,
         'display_name': display_name,
         'subscription_cost': subscription_cost,
+        'operating_expenses': operating_expenses,
         'total_capital': total_capital,
         'todays_revenue': todays_revenue,
         'todays_payment_count': todays_payment_count,
@@ -515,7 +519,7 @@ def revenue_dashboard(request):
         # Running balance across ALL cycles - Subscribe starting a new cycle
         # must never reset what a shareholder can still withdraw.
         from apps.core import finance as _fin
-        bal = _fin.shareholder_balance(my_shareholder, current_profit=distributable_profit)
+        bal = _fin.shareholder_balance(my_shareholder)
         context['withdrawal_period'] = month_start
         context['my_balance'] = bal
         context['available_to_withdraw'] = bal['available']
@@ -594,22 +598,9 @@ def request_withdrawal(request):
     unclaimed for the current calendar month so the same earnings can't be
     requested twice.
     """
-    from apps.billing.models import Payment, Shareholder, WithdrawalRequest
-
-    my_shareholder = _shareholder_for_user(request.user)
+    from django.db import transaction
+    from apps.billing.models import EarningsPeriod, Shareholder, WithdrawalRequest
     back = f"{reverse('core:revenue_dashboard')}#my-earnings"
-
-    if not my_shareholder:
-        messages.error(request, 'No shareholder record is linked to your account.')
-        return redirect(back)
-
-    from apps.billing.models import EarningsPeriod
-
-    from apps.core import finance as fin
-
-    period = EarningsPeriod.current()
-    month_start = period.start_date   # the cycle the request is recorded against
-    available = fin.shareholder_balance(my_shareholder)['available']   # across ALL cycles
 
     phone = (request.POST.get('payment_phone') or '').strip()
     account_name = (request.POST.get('payment_account_name') or '').strip()
@@ -621,23 +612,31 @@ def request_withdrawal(request):
         messages.error(request, 'Enter a valid withdrawal amount.')
         return redirect(back)
 
-    if amount <= 0:
-        messages.error(request, 'Enter a withdrawal amount greater than zero.')
-    elif amount > available:
-        messages.error(request, f'You can withdraw up to {available}.')
-    elif not phone:
-        messages.error(request, 'Enter the phone number the payout should be sent to.')
-    else:
+    withdrawal = None
+    with transaction.atomic():
+        my_shareholder = Shareholder.objects.select_for_update().filter(user=request.user).first()
+        if not my_shareholder:
+            messages.error(request, 'No shareholder record is linked to your account.')
+            return redirect(back)
+
+        from apps.core import finance as fin
+        available = fin.shareholder_balance(my_shareholder)['available']
+        if amount <= 0:
+            messages.error(request, 'Enter a withdrawal amount greater than zero.')
+            return redirect(back)
+        if amount > available:
+            messages.error(request, f'You can withdraw up to {available}.')
+            return redirect(back)
+        if not phone:
+            messages.error(request, 'Enter the phone number the payout should be sent to.')
+            return redirect(back)
+
+        period = EarningsPeriod.current()
         withdrawal = WithdrawalRequest.objects.create(
-            shareholder=my_shareholder, amount=amount, period_start=month_start,
+            shareholder=my_shareholder, amount=amount, period_start=period.start_date,
             payment_phone=phone, payment_account_name=account_name, note=note,
+            requested_by=request.user,
         )
-        from apps.core.emails import send_new_withdrawal_admin_notification
-        send_new_withdrawal_admin_notification(withdrawal)
-        # Keep the shareholder's saved default payout details (the ones
-        # that pre-fill this very form  see my_account/payment_phone) in
-        # sync with whatever they just used, so an edit made here "for
-        # this request" also becomes the new default next time.
         update_fields = []
         if phone != my_shareholder.payment_phone:
             my_shareholder.payment_phone = phone
@@ -648,6 +647,9 @@ def request_withdrawal(request):
         if update_fields:
             my_shareholder.save(update_fields=update_fields + ['updated_at'])
 
+    if withdrawal is not None:
+        from apps.core.emails import send_new_withdrawal_admin_notification
+        send_new_withdrawal_admin_notification(withdrawal)
         messages.success(request, f'Withdrawal request for {amount} submitted  awaiting Company approval.')
 
     return redirect(back)
@@ -903,11 +905,17 @@ def subscribe_new_period(request):
             return redirect(back)
 
         revenue = period.compute_revenue(until=new_start)
-        profit = Shareholder.distributable_profit(revenue)
+        operating_expenses = period.expense_total()
+        profit = Shareholder.distributable_profit(
+            revenue,
+            expenses=operating_expenses,
+            subscription_cost=SystemSettings.load().subscription_cost,
+        )
 
         period.end_at = new_start
         period.revenue = revenue
         period.subscription_cost = SystemSettings.load().subscription_cost
+        period.operating_expenses = operating_expenses
         period.distributable_profit = profit
         period.closed_by = request.user
         period.save()
@@ -923,7 +931,8 @@ def subscribe_new_period(request):
 
     from apps.core.audit import log_action
     log_action(request.user, 'SUBSCRIBE_NEW_PERIOD', period,
-               new_value={'closed': period.label, 'revenue': str(revenue), 'profit': str(profit),
+               new_value={'closed': period.label, 'revenue': str(revenue),
+                          'expenses': str(operating_expenses), 'profit': str(profit),
                           'next_start': new_start.isoformat(), 'next_label': label})
 
     messages.success(
@@ -993,7 +1002,11 @@ def pay_all_shareholders(request):
     for payout in paid:
         if payout.amount_paid <= 0:
             continue   # fully withdrawn already - nothing to tell them
-        if payout.shareholder.user.email:
+        shareholder_email = (
+            payout.shareholder.email
+            or (payout.shareholder.user.email if payout.shareholder.user_id else '')
+        )
+        if shareholder_email:
             send_profit_payout_email(payout)
             payout.emailed_at = timezone.now()
             payout.save(update_fields=['emailed_at'])
@@ -1093,13 +1106,7 @@ def add_wallet_adjustment(request):
 @login_required(login_url='core:admin_login')
 @require_POST
 def update_total_capital(request):
-    """
-    Main-Admin-only: sets the total amount the business has spent/
-    invested. Every Shareholder.percentage is derived from this figure
-    (contribution / total_capital x 100) the next time it's saved, so
-    changing this alone doesn't retroactively touch existing rows 
-    re-save each Shareholder (e.g. via Django Admin) to refresh them.
-    """
+    """Main-Admin-only update to the company capital tracker."""
     from apps.core.models import SystemSettings
 
     if not _is_main_admin(request.user):
@@ -1116,12 +1123,6 @@ def update_total_capital(request):
     settings_row = SystemSettings.load()
     settings_row.total_capital = amount
     settings_row.save(update_fields=['total_capital', 'updated_at'])
-
-    # Re-save every shareholder so their percentage recalculates against
-    # the new total straight away, instead of only on their next edit.
-    from apps.billing.models import Shareholder
-    for sh in Shareholder.objects.all():
-        sh.save(update_fields=['percentage', 'updated_at'])
 
     messages.success(request, f'Total capital updated to {settings_row.total_capital}.')
     return redirect('core:revenue_dashboard')
@@ -1143,6 +1144,190 @@ def update_subscription_cost(request):
     settings_row.save(update_fields=['subscription_cost', 'updated_at'])
     messages.success(request, f'Subscription cost updated to {settings_row.subscription_cost}.')
     return redirect('core:revenue_dashboard')
+
+
+@login_required(login_url='core:admin_login')
+def shareholder_management(request):
+    """Main-admin workspace for shareholder records, expenses, and payouts."""
+    from django.core.validators import validate_email
+    from django.core.exceptions import ValidationError
+    from django.db import transaction
+    from apps.billing.models import (
+        BusinessExpense, EarningsPeriod, Shareholder, WithdrawalRequest,
+    )
+    from apps.core.models import SystemSettings
+    from apps.platform.models import FeatureFlag, TenantFeatureOverride
+    from apps.platform.services import feature_enabled
+    from apps.core import finance as fin
+
+    if not _is_main_admin(request.user):
+        return HttpResponseForbidden('Only the main admin can manage shareholders.')
+
+    back = reverse('core:shareholder_management')
+    if request.method == 'POST':
+        action = request.POST.get('action')
+        if action == 'toggle_feature':
+            flag = FeatureFlag.objects.filter(key='SHAREHOLDERS').first()
+            if flag is None:
+                messages.error(request, 'The shareholder feature flag is not configured.')
+            else:
+                enabled = request.POST.get('enabled') == 'true'
+                TenantFeatureOverride.objects.update_or_create(
+                    tenant=request.tenant,
+                    flag=flag,
+                    defaults={'enabled': enabled},
+                )
+                from apps.core.audit import log_action
+                log_action(request.user, 'SHAREHOLDERS_FEATURE_TOGGLED', flag,
+                           new_value={'tenant': request.tenant.name, 'enabled': enabled})
+                messages.success(request, f'Shareholder feature turned {"on" if enabled else "off"}.')
+            return redirect(back)
+
+        if action == 'add_shareholder':
+            name = (request.POST.get('full_name') or '').strip()
+            email = (request.POST.get('email') or '').strip()
+            phone = (request.POST.get('payment_phone') or '').strip()
+            account_name = (request.POST.get('payment_account_name') or '').strip()
+            try:
+                contribution = Decimal((request.POST.get('contribution') or '').strip())
+                share_quantity = int((request.POST.get('share_quantity') or '0').strip())
+                if not contribution.is_finite() or contribution <= 0 or share_quantity < 0:
+                    raise ValueError
+                if email:
+                    validate_email(email)
+                if not name or len(name) > 150:
+                    raise ValueError
+            except (InvalidOperation, ValueError, ValidationError, AttributeError):
+                messages.error(
+                    request,
+                    'Enter a name, a valid email if provided, a positive investment, and a non-negative share count.',
+                )
+                return redirect(back)
+
+            with transaction.atomic():
+                settings_row = SystemSettings.load()
+                settings_row.total_capital = Decimal(settings_row.total_capital) + contribution
+                settings_row.save(update_fields=['total_capital', 'updated_at'])
+                shareholder = Shareholder.objects.create(
+                    user=None,
+                    full_name=name,
+                    email=email,
+                    contribution=contribution,
+                    share_quantity=share_quantity,
+                    payment_phone=phone,
+                    payment_account_name=account_name,
+                )
+            from apps.core.audit import log_action
+            log_action(
+                request.user, 'SHAREHOLDER_ADDED', shareholder,
+                new_value={'name': name, 'contribution': str(contribution),
+                           'percentage': str(shareholder.percentage)},
+            )
+            messages.success(
+                request,
+                f'{name} added with a {shareholder.percentage}% share. No login account was created.',
+            )
+            return redirect(back)
+
+        if action == 'record_expense':
+            description = (request.POST.get('description') or '').strip()
+            try:
+                amount = Decimal((request.POST.get('amount') or '').strip())
+                if not amount.is_finite() or amount <= 0 or not description:
+                    raise ValueError
+            except (InvalidOperation, ValueError, AttributeError):
+                messages.error(request, 'Enter a description and a positive expense amount.')
+                return redirect(back)
+
+            with transaction.atomic():
+                period = EarningsPeriod.objects.select_for_update().filter(
+                    tenant=request.tenant, end_at__isnull=True,
+                ).order_by('-start_at').first() or EarningsPeriod.current()
+                if not period.is_open:
+                    messages.error(request, 'The current earnings cycle is already closed.')
+                    return redirect(back)
+                expense = BusinessExpense.objects.create(
+                    period=period, amount=amount, description=description[:255],
+                    created_by=request.user,
+                )
+            from apps.core.audit import log_action
+            log_action(request.user, 'BUSINESS_EXPENSE_RECORDED', expense,
+                       new_value={'amount': str(amount), 'description': description[:255]})
+            messages.success(request, f'Expense recorded: {amount}.')
+            return redirect(back)
+
+        if action == 'record_payout_request':
+            try:
+                amount = Decimal((request.POST.get('payout_amount') or '').strip())
+                if not amount.is_finite() or amount <= 0:
+                    raise ValueError
+            except (InvalidOperation, ValueError, AttributeError):
+                messages.error(request, 'Enter a valid payout amount greater than zero.')
+                return redirect(back)
+            with transaction.atomic():
+                shareholder = get_object_or_404(
+                    Shareholder.objects.select_for_update().filter(
+                        tenant=request.tenant, is_active=True,
+                    ),
+                    pk=request.POST.get('shareholder_id'),
+                )
+                phone = (request.POST.get('payment_phone') or shareholder.payment_phone).strip()
+                account_name = (
+                    request.POST.get('payment_account_name') or shareholder.payment_account_name
+                ).strip()
+                note = (request.POST.get('note') or '').strip()
+                available = fin.shareholder_balance(shareholder)['available']
+                if amount > available:
+                    messages.error(request, f'The requested amount exceeds the available balance of {available}.')
+                elif not phone:
+                    messages.error(request, 'Enter a payout phone number.')
+                else:
+                    period = EarningsPeriod.current()
+                    withdrawal = WithdrawalRequest.objects.create(
+                        shareholder=shareholder,
+                        amount=amount,
+                        period_start=period.start_date,
+                        payment_phone=phone,
+                        payment_account_name=account_name,
+                        note=note,
+                        requested_by=request.user,
+                    )
+                    from apps.core.audit import log_action
+                    log_action(
+                        request.user, 'SHAREHOLDER_PAYOUT_REQUEST_RECORDED', withdrawal,
+                        new_value={'shareholder': shareholder.full_name, 'amount': str(amount)},
+                    )
+                    messages.success(request, f'Payout request recorded for {shareholder.full_name}.')
+            return redirect(back)
+
+        messages.error(request, 'Unknown shareholder management action.')
+        return redirect(back)
+
+    period = EarningsPeriod.current()
+    current_revenue = period.compute_revenue()
+    expense_total = period.expense_total()
+    shareholders = Shareholder.objects.select_related('user').order_by('-percentage', 'full_name')
+    rows, totals = fin.shareholder_rows()
+    return render(request, 'core/shareholder_management.html', {
+        'shareholders_enabled': feature_enabled(request.tenant, 'SHAREHOLDERS'),
+        'shareholders': shareholders,
+        'shareholder_rows': rows,
+        'shareholder_totals': totals,
+        'total_investment': Shareholder.objects.aggregate(total=Sum('contribution'))['total'] or Decimal('0.00'),
+        'period': period,
+        'current_revenue': current_revenue,
+        'subscription_cost': SystemSettings.load().subscription_cost,
+        'distributable_profit': Shareholder.distributable_profit(
+            current_revenue, expenses=expense_total,
+        ),
+        'period_expenses': BusinessExpense.objects.select_related(
+            'period', 'created_by',
+        ).order_by('-created_at')[:50],
+        'expense_total': expense_total,
+        'withdrawal_requests': WithdrawalRequest.objects.select_related(
+            'shareholder', 'requested_by', 'decided_by',
+        ).order_by('-created_at')[:50],
+    })
 
 
 @login_required(login_url='core:admin_login')
@@ -1545,11 +1730,16 @@ def compose_email(request):
         selected_ids = request.POST.getlist('shareholder_ids')
 
         if send_to_all:
-            recipients = [sh.user.email for sh in shareholders]
+            recipients = [
+                sh.email or (sh.user.email if sh.user_id else '')
+                for sh in shareholders
+            ]
         else:
             recipients = [
-                sh.user.email for sh in shareholders if str(sh.id) in selected_ids
+                sh.email or (sh.user.email if sh.user_id else '')
+                for sh in shareholders if str(sh.id) in selected_ids
             ]
+        recipients = [email for email in recipients if email]
 
         if not subject or not message:
             messages.error(request, 'Enter both a subject and a message.')
@@ -1576,7 +1766,7 @@ def shareholder_activity(request):
     if not _is_main_admin(request.user):
         return HttpResponse('Forbidden.', status=403)
 
-    shareholders = Shareholder.objects.select_related('user').order_by('-user__last_login')
+    shareholders = Shareholder.objects.select_related('user').order_by('-user__last_login', 'full_name')
     login_history = AuditLog.objects.filter(action='PORTAL_LOGIN').select_related('actor').order_by('-created_at')[:100]
 
     return render(request, 'core/shareholder_activity.html', {

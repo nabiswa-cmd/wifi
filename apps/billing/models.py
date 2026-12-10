@@ -17,7 +17,7 @@ from django.utils import timezone
 from apps.tenants.managers import TenantScopedManager
 from apps.tenants.context import get_current_tenant
 from apps.tenants.fields import EncryptedTextField
-from apps.tenants.models import TenantOwnedModel, TenantScopedModel
+from apps.tenants.models import Tenant, TenantOwnedModel, TenantScopedModel
 from apps.mikrotik.credentials import access_token_hash, new_access_token
 
 # Flat monthly platform/subscription cost deducted from Company Revenue
@@ -631,14 +631,14 @@ class Shareholder(TenantOwnedModel):
     layer, to their own single row plus company-wide totals.
     """
     user = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='shareholders'
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='shareholders',
     )
     full_name = models.CharField(max_length=150, blank=True)
+    email = models.EmailField(blank=True)
     share_quantity = models.PositiveIntegerField(default=0)
     contribution = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
-    # Auto-derived in save() from contribution / SystemSettings.total_capital
-    # x 100  never hand-edited, so it can never drift out of sync with the
-    # total capital figure the Company maintains (see revenue_dashboard).
+    # Auto-derived in save() as contribution / total shareholder investment.
     percentage = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('0.00'), editable=False)
     is_active = models.BooleanField(default=True)
 
@@ -666,31 +666,63 @@ class Shareholder(TenantOwnedModel):
         ]
 
     def __str__(self):
-        return self.full_name or self.user.get_username()
+        return self.full_name or (self.user.get_username() if self.user_id else f'Shareholder {self.pk}')
 
     def save(self, *args, **kwargs):
-        # Local import: core -> billing would otherwise be circular at
-        # module load time.
-        from apps.core.models import SystemSettings
+        from django.db import transaction
+        from apps.tenants.context import get_current_tenant
 
-        total_capital = SystemSettings.load().total_capital
-        subscription_cost = SystemSettings.load().subscription_cost
-        if total_capital and total_capital > 0:
-            self.percentage = (Decimal(self.contribution) / Decimal(total_capital) * Decimal('100')).quantize(Decimal('0.01'))
-        else:
-            self.percentage = Decimal('0.00')
-        super().save(*args, **kwargs)
+        tenant = get_current_tenant()
+        tenant_id = tenant.pk if tenant else self.tenant_id
+        is_new = self.pk is None
+        previous_contribution = None
+        if not is_new:
+            previous_contribution = type(self)._base_manager.filter(pk=self.pk).values_list(
+                'contribution', flat=True,
+            ).first()
+        contribution_changed = is_new or previous_contribution != self.contribution
+
+        with transaction.atomic():
+            if tenant_id:
+                Tenant.objects.select_for_update().get(pk=tenant_id)
+            investments = type(self)._base_manager.filter(tenant_id=tenant_id)
+            if self.pk:
+                investments = investments.exclude(pk=self.pk)
+            total_investment = (
+                investments.aggregate(total=models.Sum('contribution'))['total'] or Decimal('0.00')
+            ) + Decimal(self.contribution or 0)
+            self.percentage = (
+                (Decimal(self.contribution) * Decimal('100') / total_investment).quantize(Decimal('0.01'))
+                if total_investment > 0 else Decimal('0.00')
+            )
+            if contribution_changed and kwargs.get('update_fields') is not None:
+                kwargs['update_fields'] = set(kwargs['update_fields']) | {'percentage', 'updated_at'}
+            super().save(*args, **kwargs)
+
+            if contribution_changed:
+                shareholders = type(self)._base_manager.filter(tenant_id=self.tenant_id)
+                total_investment = shareholders.aggregate(
+                    total=models.Sum('contribution'),
+                )['total'] or Decimal('0.00')
+                for shareholder in shareholders.only('pk', 'contribution').iterator():
+                    percentage = (
+                        (Decimal(shareholder.contribution) * Decimal('100') / total_investment)
+                        .quantize(Decimal('0.01'))
+                        if total_investment > 0 else Decimal('0.00')
+                    )
+                    type(self)._base_manager.filter(pk=shareholder.pk).update(percentage=percentage)
 
     def earnings_for(self, distributable_profit) -> Decimal:
         """Individual Shareholder Earnings = Distributable Profit x share %."""
         return (Decimal(distributable_profit) * self.percentage / Decimal('100')).quantize(Decimal('0.01'))
 
     @staticmethod
-    def distributable_profit(company_revenue) -> Decimal:
-        """Distributable Profit = Company Revenue - Subscription Cost (never negative)."""
+    def distributable_profit(company_revenue, expenses=0, subscription_cost=None) -> Decimal:
+        """Distributable profit is revenue less subscription and recorded expenses."""
         from apps.core.models import SystemSettings
-        subscription_cost = SystemSettings.load().subscription_cost
-        profit = Decimal(company_revenue) - Decimal(subscription_cost)
+        if subscription_cost is None:
+            subscription_cost = SystemSettings.load().subscription_cost
+        profit = Decimal(company_revenue) - Decimal(subscription_cost) - Decimal(expenses)
         return profit if profit > 0 else Decimal('0.00')
 
     def withdrawn_or_pending_for(self, period_start) -> Decimal:
@@ -745,6 +777,10 @@ class WithdrawalRequest(TenantOwnedModel):
 
     decided_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+'
+    )
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='created_shareholder_withdrawal_requests',
     )
     decided_at = models.DateTimeField(blank=True, null=True)
     rejection_reason = models.CharField(max_length=255, blank=True)
@@ -853,9 +889,6 @@ class ShareIncreaseRequest(TenantOwnedModel):
         sh.contribution = Decimal(sh.contribution) + Decimal(self.contribution_amount)
         sh.save(update_fields=['share_quantity', 'contribution', 'percentage', 'updated_at'])
 
-        for other in Shareholder.objects.exclude(pk=sh.pk):
-            other.save(update_fields=['percentage', 'updated_at'])
-
     def reject(self, by_user, reason=''):
         if self.status != self.Status.PENDING:
             return
@@ -886,6 +919,9 @@ class EarningsPeriod(TenantOwnedModel):
     # Frozen when the period is closed; NULL while it is still open.
     revenue = models.DecimalField(max_digits=14, decimal_places=2, blank=True, null=True)
     subscription_cost = models.DecimalField(max_digits=12, decimal_places=2, blank=True, null=True)
+    operating_expenses = models.DecimalField(
+        max_digits=14, decimal_places=2, default=Decimal('0.00'), editable=False,
+    )
     distributable_profit = models.DecimalField(max_digits=14, decimal_places=2, blank=True, null=True)
 
     closed_by = models.ForeignKey(
@@ -963,6 +999,9 @@ class EarningsPeriod(TenantOwnedModel):
         """Sum of the Company's manual +/- corrections for this period (see EarningsAdjustment)."""
         return self.adjustments.aggregate(total=models.Sum('amount'))['total'] or Decimal('0.00')
 
+    def expense_total(self):
+        return self.expenses.aggregate(total=models.Sum('amount'))['total'] or Decimal('0.00')
+
     def compute_revenue(self, until=None):
         """
         The earnings figure the dashboard shows and profit is split from:
@@ -998,6 +1037,31 @@ class EarningsAdjustment(TenantOwnedModel):
 
     def __str__(self):
         return f'{self.amount:+} - {self.note}'
+
+
+class BusinessExpense(TenantOwnedModel):
+    period = models.ForeignKey(EarningsPeriod, on_delete=models.PROTECT, related_name='expenses')
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    description = models.CharField(max_length=255)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'billing_businessexpense'
+        ordering = ['-created_at']
+        constraints = [
+            models.CheckConstraint(condition=models.Q(amount__gt=0), name='business_expense_amount_positive'),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.period_id and self.period.end_at is not None:
+            raise ValidationError({'period': 'Expenses can only be recorded in an open earnings cycle.'})
+
+    def __str__(self):
+        return f'{self.description} - {self.amount}'
 
 
 class ShareholderPayout(TenantOwnedModel):
