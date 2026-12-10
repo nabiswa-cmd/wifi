@@ -44,6 +44,15 @@ class MarketingHomeTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Billing and Wi-Fi management for ISPs')
 
+    def test_marketing_page_uses_photos_instead_of_svg_illustrations(self):
+        response = self.client.get('/', HTTP_HOST='logicisp.test')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'static/images/LOGIC.jpg')
+        self.assertContains(response, 'static/images/router.png')
+        self.assertContains(response, '@media (prefers-reduced-motion: reduce)')
+        self.assertNotContains(response, '<svg')
+
     def test_tenant_root_keeps_its_own_captive_portal(self):
         response = self.client.get('/', HTTP_HOST=self.default_tenant.primary_domain)
 

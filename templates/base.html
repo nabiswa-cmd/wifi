@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{% block title %}{{ branding.business_name }}{% endblock %}</title>
+  <title>{% block title %}{% if branding %}{{ branding.business_name|default:"LOGIC ISP" }}{% else %}LOGIC ISP{% endif %}{% endblock %}</title>
 
   <!-- FIX: the original filename "apple-touch-ico5883.jpg" looked like a find/replace accident.
        Point this at your real 180x180 icon file. -->
@@ -39,12 +39,17 @@
 
     <header class="topbar">
       <div class="brand">
-        {% if branding.logo %}
-          <img src="{{ branding.logo.url }}" alt="{{ branding.business_name|default:'LOGIC ISP' }}">
+        {% if branding %}
+          {% if branding.logo %}
+            <img src="{{ branding.logo.url }}" alt="{{ branding.business_name|default:'LOGIC ISP' }}">
+          {% else %}
+            <img src="{% static 'images/logo-mark.png' %}" alt="{{ branding.business_name|default:'LOGIC ISP' }}">
+          {% endif %}
+          <span class="site-business-name" style="font-weight:400; line-height:1;">{{ branding.business_name|default:"LOGIC ISP" }}</span>
         {% else %}
-          <img src="{% static 'images/logo-mark.png' %}" alt="{{ branding.business_name|default:'LOGIC ISP' }}">
+          <img src="{% static 'images/logo-mark.png' %}" alt="LOGIC ISP">
+          <span class="site-business-name" style="font-weight:400; line-height:1;">LOGIC ISP</span>
         {% endif %}
-        <span class="site-business-name" style="font-weight:400; line-height:1;">{{ branding.business_name|default:"LOGIC ISP" }}</span>
       </div>
       <button class="theme-toggle" id="theme-toggle-btn" onclick="toggleNabiswaTheme()" title="Toggle theme" aria-label="Toggle light and dark theme">
         <svg id="icon-sun" class="theme-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -116,13 +121,15 @@
     {% endif %}
   </div>
 
-  {% with support_phone=published_portal.support_phone|default:branding.phone_number %}
-  {% if support_phone and is_customer_portal_landing %}<div class="fab-stack" aria-label="Contact options">
-    <a class="fab fab-call" href="tel:{{ support_phone }}" title="Call tenant support" aria-label="Call tenant support">
-      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
-    </a>
-  </div>{% endif %}
-  {% endwith %}
+  {% if branding %}
+    {% with support_phone=published_portal.support_phone|default:branding.phone_number %}
+    {% if support_phone and is_customer_portal_landing %}<div class="fab-stack" aria-label="Contact options">
+      <a class="fab fab-call" href="tel:{{ support_phone }}" title="Call tenant support" aria-label="Call tenant support">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+      </a>
+    </div>{% endif %}
+    {% endwith %}
+  {% endif %}
 
   <script src="{% static 'js/theme.js' %}"></script>
   <script src="{% static 'js/signal-buttons.js' %}?v=1"></script>
