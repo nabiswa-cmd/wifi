@@ -13,7 +13,7 @@ from apps.core.models import SystemSettings
 from apps.customers.models import Customer
 from apps.packages.models import InternetPackage
 from apps.platform.models import FeatureFlag, TenantFeatureOverride
-from apps.tenants.models import Tenant
+from apps.tenants.models import Tenant, TenantMembership
 
 
 @override_settings(
@@ -49,7 +49,11 @@ class ShareholderManagementTests(TestCase):
         url = reverse('core:shareholder_management')
         first = self.client.post(url, {
             'action': 'add_shareholder',
+            'account_mode': 'new',
             'full_name': 'Amina Investor',
+            'username': 'amina-investor',
+            'password': 'Saffron-Desk!2026',
+            'password_confirmation': 'Saffron-Desk!2026',
             'email': 'amina@example.com',
             'contribution': '250',
             'share_quantity': '10',
@@ -57,6 +61,10 @@ class ShareholderManagementTests(TestCase):
         self.assertEqual(first.status_code, 302)
         second = self.client.post(url, {
             'action': 'add_shareholder',
+            'account_mode': 'existing',
+            'existing_user_id': str(self.shareholder_user.pk),
+            'existing_password': 'Copper!River2026',
+            'existing_password_confirmation': 'Copper!River2026',
             'full_name': 'Brian Investor',
             'contribution': '750',
         })
@@ -64,7 +72,27 @@ class ShareholderManagementTests(TestCase):
 
         amina = Shareholder.objects.get(full_name='Amina Investor')
         brian = Shareholder.objects.get(full_name='Brian Investor')
-        self.assertIsNone(amina.user_id)
+        self.assertEqual(amina.user.username, 'amina-investor')
+        self.assertTrue(amina.user.check_password('Saffron-Desk!2026'))
+        self.assertEqual(brian.user_id, self.shareholder_user.pk)
+        self.shareholder_user.refresh_from_db()
+        self.assertTrue(self.shareholder_user.check_password('Copper!River2026'))
+        self.assertTrue(TenantMembership.objects.filter(
+            tenant_id=amina.tenant_id, user=amina.user,
+            role__name=Role.RoleName.SHAREHOLDER, is_active=True,
+        ).exists())
+        self.flag.refresh_from_db()
+        TenantFeatureOverride.objects.update_or_create(
+            tenant_id=amina.tenant_id, flag=self.flag, defaults={'enabled': True},
+        )
+        shareholder_client = self.client_class()
+        shareholder_client.defaults['HTTP_HOST'] = 'logic-isp.logicisp.test'
+        self.assertTrue(shareholder_client.login(
+            username='amina-investor', password='Saffron-Desk!2026',
+        ))
+        self.assertEqual(
+            shareholder_client.get(reverse('core:revenue_dashboard')).status_code, 200,
+        )
         self.assertEqual(amina.percentage, Decimal('25.00'))
         self.assertEqual(brian.percentage, Decimal('75.00'))
         self.assertEqual(SystemSettings.objects.get(pk=1).total_capital, Decimal('1000.00'))

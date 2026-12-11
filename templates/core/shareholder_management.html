@@ -38,11 +38,40 @@
     <h3 style="margin-top:0;">Add a shareholder</h3>
     <p style="color:var(--color-text-muted); font-size:.85rem; margin-top:0;">
       Share percentage is calculated from this investment and the total shareholder investment.
-      No login account is created.
+      Link an existing shareholder login or create one for this tenant.
     </p>
     <form method="post">
       {% csrf_token %}
       <input type="hidden" name="action" value="add_shareholder">
+      <label>Login account</label>
+      <select name="account_mode" id="shareholder-account-mode">
+        <option value="new">Create a new shareholder login</option>
+        <option value="existing">Link an existing shareholder login</option>
+      </select>
+      <div id="shareholder-new-account">
+        <label>Username</label>
+        <input type="text" name="username" maxlength="150" autocomplete="username">
+        <label>Set password</label>
+        <input type="password" name="password" autocomplete="new-password">
+        <label>Confirm password</label>
+        <input type="password" name="password_confirmation" autocomplete="new-password">
+      </div>
+      <div id="shareholder-existing-account" hidden>
+        <label>Existing shareholder account</label>
+        <select name="existing_user_id">
+          <option value="">Choose account</option>
+          {% for account in eligible_shareholder_accounts %}
+          <option value="{{ account.id }}">{{ account.get_username }}{% if account.email %} &middot; {{ account.email }}{% endif %}</option>
+          {% endfor %}
+        </select>
+        <label>Set/reset password (optional)</label>
+        <input type="password" name="existing_password" autocomplete="new-password">
+        <label>Confirm password</label>
+        <input type="password" name="existing_password_confirmation" autocomplete="new-password">
+        <p style="color:var(--color-text-muted); font-size:.8rem;">
+          Changing an existing account's password affects that account wherever it is used.
+        </p>
+      </div>
       <label>Full name</label>
       <input type="text" name="full_name" maxlength="150" required>
       <label>Email (optional)</label>
@@ -57,6 +86,24 @@
       <input type="text" name="payment_account_name" maxlength="150">
       <button class="btn" type="submit">Add shareholder</button>
     </form>
+    <script>
+      (function () {
+        var mode = document.getElementById('shareholder-account-mode');
+        var newAccount = document.getElementById('shareholder-new-account');
+        var existingAccount = document.getElementById('shareholder-existing-account');
+        function updateAccountFields() {
+          var useExisting = mode.value === 'existing';
+          newAccount.hidden = useExisting;
+          existingAccount.hidden = !useExisting;
+          newAccount.querySelectorAll('input').forEach(function (input) {
+            input.required = !useExisting;
+          });
+          existingAccount.querySelector('select').required = useExisting;
+        }
+        mode.addEventListener('change', updateAccountFields);
+        updateAccountFields();
+      })();
+    </script>
   </div>
 
   <div class="card">

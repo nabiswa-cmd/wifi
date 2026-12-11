@@ -1150,20 +1150,42 @@ def update_subscription_cost(request):
 def shareholder_management(request):
     """Main-admin workspace for shareholder records, expenses, and payouts."""
     from django.core.validators import validate_email
+    from django.contrib.auth.password_validation import validate_password
     from django.core.exceptions import ValidationError
-    from django.db import transaction
+    from django.db import IntegrityError, transaction
+    from apps.accounts.models import Role, StaffProfile, User
     from apps.billing.models import (
         BusinessExpense, EarningsPeriod, Shareholder, WithdrawalRequest,
     )
     from apps.core.models import SystemSettings
     from apps.platform.models import FeatureFlag, TenantFeatureOverride
     from apps.platform.services import feature_enabled
+    from apps.tenants.models import TenantMembership
     from apps.core import finance as fin
 
     if not _is_main_admin(request.user):
         return HttpResponseForbidden('Only the main admin can manage shareholders.')
 
     back = reverse('core:shareholder_management')
+    eligible_accounts = User._base_manager.filter(
+        is_active=True,
+        is_staff_account=True,
+    ).filter(
+        Q(
+            staff_profile__role__name=Role.RoleName.SHAREHOLDER,
+            staff_profile__is_active_staff=True,
+        ) | Q(
+            tenant_memberships__role__name=Role.RoleName.SHAREHOLDER,
+            tenant_memberships__is_active=True,
+        ),
+    ).exclude(
+        tenant_memberships__tenant=request.tenant,
+    ).exclude(
+        shareholders__tenant=request.tenant,
+    ).exclude(
+        staff_profile__is_active_staff=False,
+    ).distinct().order_by('username')
+
     if request.method == 'POST':
         action = request.POST.get('action')
         if action == 'toggle_feature':
@@ -1186,8 +1208,18 @@ def shareholder_management(request):
         if action == 'add_shareholder':
             name = (request.POST.get('full_name') or '').strip()
             email = (request.POST.get('email') or '').strip()
+            account_mode = request.POST.get('account_mode', 'new')
+            existing_user_id = (request.POST.get('existing_user_id') or '').strip()
+            username = (request.POST.get('username') or '').strip()
+            if account_mode == 'existing':
+                password = request.POST.get('existing_password') or ''
+                password_confirmation = request.POST.get('existing_password_confirmation') or ''
+            else:
+                password = request.POST.get('password') or ''
+                password_confirmation = request.POST.get('password_confirmation') or ''
             phone = (request.POST.get('payment_phone') or '').strip()
             account_name = (request.POST.get('payment_account_name') or '').strip()
+            existing_user = None
             try:
                 contribution = Decimal((request.POST.get('contribution') or '').strip())
                 share_quantity = int((request.POST.get('share_quantity') or '0').strip())
@@ -1197,35 +1229,85 @@ def shareholder_management(request):
                     validate_email(email)
                 if not name or len(name) > 150:
                     raise ValueError
-            except (InvalidOperation, ValueError, ValidationError, AttributeError):
+                if account_mode == 'existing':
+                    existing_user = eligible_accounts.get(pk=int(existing_user_id))
+                    if password or password_confirmation:
+                        if password != password_confirmation:
+                            messages.error(request, 'The password and confirmation do not match.')
+                            return redirect(back)
+                        validate_password(password, existing_user)
+                elif account_mode == 'new':
+                    if not username or len(username) > User._meta.get_field(User.USERNAME_FIELD).max_length:
+                        raise ValueError
+                    if User._base_manager.filter(username__iexact=username).exists():
+                        messages.error(request, 'That username is already in use. Choose another username or link the existing shareholder login.')
+                        return redirect(back)
+                    if password != password_confirmation:
+                        messages.error(request, 'The password and confirmation do not match.')
+                        return redirect(back)
+                    validate_password(password, User(username=username, email=email))
+                else:
+                    raise ValueError
+            except ValidationError as error:
+                messages.error(request, ' '.join(error.messages))
+                return redirect(back)
+            except (InvalidOperation, ValueError, AttributeError):
                 messages.error(
                     request,
-                    'Enter a name, a valid email if provided, a positive investment, and a non-negative share count.',
+                    'Enter valid shareholder details, select an existing shareholder login or provide a new username and a valid password.',
                 )
                 return redirect(back)
+            except (User.DoesNotExist, TypeError):
+                messages.error(request, 'Choose an existing shareholder login that is not already linked to this tenant.')
+                return redirect(back)
 
-            with transaction.atomic():
-                settings_row = SystemSettings.load()
-                settings_row.total_capital = Decimal(settings_row.total_capital) + contribution
-                settings_row.save(update_fields=['total_capital', 'updated_at'])
-                shareholder = Shareholder.objects.create(
-                    user=None,
-                    full_name=name,
-                    email=email,
-                    contribution=contribution,
-                    share_quantity=share_quantity,
-                    payment_phone=phone,
-                    payment_account_name=account_name,
-                )
+            try:
+                with transaction.atomic():
+                    role, _ = Role.objects.get_or_create(name=Role.RoleName.SHAREHOLDER)
+                    if account_mode == 'existing':
+                        user = existing_user
+                        StaffProfile.objects.get_or_create(
+                            user=user, defaults={'role': role},
+                        )
+                        if password:
+                            user.set_password(password)
+                            user.save(update_fields=['password'])
+                    else:
+                        user = User.objects.create_user(
+                            username=username,
+                            password=password,
+                            email=email,
+                            is_staff_account=True,
+                        )
+                        StaffProfile.objects.create(user=user, role=role)
+                    TenantMembership.objects.create(
+                        tenant=request.tenant, user=user, role=role, is_active=True,
+                    )
+                    settings_row = SystemSettings.load()
+                    settings_row.total_capital = Decimal(settings_row.total_capital) + contribution
+                    settings_row.save(update_fields=['total_capital', 'updated_at'])
+                    shareholder = Shareholder.objects.create(
+                        user=user,
+                        full_name=name,
+                        email=email or user.email,
+                        contribution=contribution,
+                        share_quantity=share_quantity,
+                        payment_phone=phone,
+                        payment_account_name=account_name,
+                    )
+            except IntegrityError:
+                messages.error(request, 'That account or shareholder is already linked to this tenant. Refresh and try again.')
+                return redirect(back)
             from apps.core.audit import log_action
             log_action(
                 request.user, 'SHAREHOLDER_ADDED', shareholder,
-                new_value={'name': name, 'contribution': str(contribution),
+                new_value={'name': name, 'username': user.get_username(),
+                           'contribution': str(contribution),
                            'percentage': str(shareholder.percentage)},
             )
             messages.success(
                 request,
-                f'{name} added with a {shareholder.percentage}% share. No login account was created.',
+                f'{name} added with a {shareholder.percentage}% share and a tenant shareholder login.',
             )
             return redirect(back)
 
@@ -1310,6 +1392,7 @@ def shareholder_management(request):
     rows, totals = fin.shareholder_rows()
     return render(request, 'core/shareholder_management.html', {
         'shareholders_enabled': feature_enabled(request.tenant, 'SHAREHOLDERS'),
+        'eligible_shareholder_accounts': eligible_accounts,
         'shareholders': shareholders,
         'shareholder_rows': rows,
         'shareholder_totals': totals,
